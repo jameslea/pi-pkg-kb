@@ -125,6 +125,33 @@ Java 属于 pi-lens 的**中等覆盖档**（有 LSP、有 javac、有 formatter
 
 **建议**：先单独装它，别和子代理/工作流大包同时上；装完看 `/lens-health` 与 `/lens-tools`；commit guard、trivy、SpotBugs 先别开。
 
+### 6.1 它提升哪些方面的编程能力
+
+| 方面 | 做了什么 | 关键数字 / 机制 |
+|---|---|---|
+| 即时正确性反馈 | 每次写/改文件后跑语言服务器、linter、类型检查、扫描器 | **影响级联**：会话内建 `file → symbol → dependency` 图（边含 contains/imports/calls/references），turn 末算出改动波及哪些文件、诊断如何传播 |
+| 自动格式化与安全修复 | 按项目配置自动选 formatter；turn 末汇总本轮可修复警告，`agent_end` 可保守自动修复 | **35 个 formatter**；配置优先、就近配置胜出；JS/TS 无配置默认 Biome，Python 无 Black 配置默认 Ruff |
+| 读得少、读得准 | `module_report` + `read_symbol` 替代整文件 read；小片段读自动扩到整个外层符号 | 官方数据 **约 4× 更省**（42 符号文件 12k → 4k tokens）；`module_report` 给符号签名、doc 首行、导出/内部、`usedBy`、fanout/复杂度标记、`recommendedReads`；读扩展 200ms 预算，失败静默回退 |
+| 精确导航与 AST 改写 | `lsp_navigation`、`symbol_search`、`read_symbol`、`lens_read_enclosing`；`ast_grep_search` / `ast_grep_replace` | **40+ 语言** AST 模式；元变量捕获（`$VAR`、`$$$ARGS`）、strictness 模式、分页、**写前重新校验**（文件变了报错而非改错）、`dump=true` 导出 AST |
+| 规则化质量与安全 | fact-rules 引擎（写入时拦 blocking，advisory 用 `lens_diagnostics mode=full`）；tree-sitter / ast-grep 规则（可自定义）；会话级扫描 | fact-rules 覆盖 JS/TS、Python、Go、Rust、Ruby、Shell、CMake；扫描含 gitleaks、govulncheck、trivy（依赖 CVE + 硬编码密钥 + 许可证）、opengrep（实验）；turn 末跑 knip（死代码/无用依赖，含嵌套 worktree 处理） |
+| 流程约束（可靠性） | 🔴 blocker 必须清掉才能声称完成；read-before-edit 守卫；可选 commit/push guard；误报分诊 | read guard 四条：零读拦截、文件已变拦截、越界拦截、快照 hash 校验（agent 新建文件算合成读）；guard 能识别包装启动器、shell 转义、组合 flag、命令替换 |
+| 可观测与可调 | `/lens-health`、`/lens-tools`、`lens_latency`、`lens_effective_config`、widget 与 footer 计数 | 另有 degradation ledger、`latency.log`，出问题能定位而不是「就是慢/就是没报」 |
+| 跨扩展协作 | 总线事件 `pilens:files:touched`、`pilens:format:*`、`pilens:diagnostics` | 其他扩展可订阅；另有实验性 MCP server 供其他 host 使用 |
+
+**一句话**：它提升的是「写完立刻知道对不对」+「读代码更省更准」+「不许糊弄过关」——前两项是能力放大，第三项是可靠性约束。
+
+### 6.2 它不提升什么（边界）
+
+| 不提升 | 说明 |
+|---|---|
+| 不替代测试 | 不做断言、不跑你的测试套件；测试仍靠 bash |
+| 不替代构建工具 | javac 在 Maven/Gradle 项目里被跳过；编译与依赖错误以构建工具为准 |
+| 不保证语义正确 | 诊断停在类型/规则/气味层面，业务逻辑对错它不知道 |
+| 依赖外部工具是否装好 | 语言服务器、linter、formatter 缺失即降级；rubocop、rustfmt、rust-clippy、Lean 不自动装 |
+| 语言覆盖不均 | 37+ 语言分三档；Groovy 这类年轻语法只有约 70% 文件能无错解析 |
+| 有误报与额外延迟 | blocker 会拖慢节奏，需要分诊；`/lens-health` 可看延迟与降级 |
+| 有环境要求 | Node.js ≥ 22.19.0；pi ≥ 0.86.1（pi 0.80–0.85 上不产生 findings） |
+
 ## 7. 建议组合与落地顺序
 
 1. **第一批（低风险、通用）**：`pi-lens`、`pi-rewind`、`pi-secret-guard`、`pi-context-view`、`@heyhuynhgiabuu/pi-pretty`、`pi-worktrees`

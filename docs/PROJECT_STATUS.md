@@ -141,4 +141,4 @@ python3 kb.py all                                  # 全流程同步
 | 2026-12-06 | 30 条扩展基准（`scripts/eval_queries.json`）、词典补词至 119 条、稀有词 IDF 加权与停用词降权 |
 | 2026-12-06 | 普通用户安装与首次体验：package.json、路径自解析、Python 回退、空索引自举、doctor、quick、status 可读化；USAGE 增加快速开始 |
 | 2026-12-06 | 新增 `scripts/setup.sh`；删除本机 bge-m3 GGUF；文档写明第三方依赖不入库 |
-| 2026-12-06 | 新增 `docs/PROGRAMMING.md`：编程场景可用扩展、缺口、Java 专题、pi-lens 详解 |
+| 2026-12-06 | 新增 `docs/PROGRAMMING.md`：编程场景可用扩展、缺口、Java 专题、pi-lens 详解（含提升维度与边界） |
