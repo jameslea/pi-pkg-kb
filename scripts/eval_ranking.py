@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""排序基准：用一组「查询 → 期望包名片段」评估检索质量，并对比不同权重配置。
+
+用法：
+    python3 scripts/eval_ranking.py                 # 评估当前 config.json
+    python3 scripts/eval_ranking.py --variants      # 对比几组权重变体
+    python3 scripts/eval_ranking.py --show          # 打印每条查询的前 5 名
+
+指标：hit@3 / hit@5（期望片段命中数 ÷ 期望片段总数）与 MRR（第一个命中结果的倒数排名）。
+依赖已同步的索引库；语义检索需要 embedding 服务可用，否则只评估关键词部分。
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+spec = importlib.util.spec_from_file_location("kb", os.path.join(ROOT, "kb.py"))
+kb = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(kb)
+
+# 查询 → 期望相关的包名片段（任一命中即算该片段命中）
+QUERIES: list[tuple[str, list[str]]] = [
+    ("block dangerous shell commands before they run",
+     ["gate", "guardrail", "safety", "permission", "sandbox"]),
+    ("prevent secret leaks and credential exposure",
+     ["secret", "redact", "safety", "security"]),
+    ("persistent memory so the agent remembers past sessions",
+     ["memory", "engram", "recall"]),
+    ("browser automation", ["browser", "playwright", "chrome", "wright"]),
+    ("search the web and fetch pages", ["web", "search", "fetch"]),
+    ("run long tasks in parallel with sub agents",
+     ["subagent", "background", "herd", "swarm", "fleet"]),
+    ("pretty terminal output with syntax highlighting",
+     ["pretty", "highlight", "tui", "markdown"]),
+    ("connect to MCP servers", ["mcp"]),
+    ("git worktrees and diff review", ["git", "worktree", "diff", "review"]),
+    ("schedule recurring jobs", ["cron", "schedul", "timer", "loop"]),
+]
+
+VARIANTS: dict[str, dict] = {
+    "current": {},
+    "mild-pi-specific": {"pi_specific_boost": 1.15, "generic_penalty": 0.85},
+    "no-pi-specific": {"pi_specific_boost": 1.0, "generic_penalty": 1.0},
+    "semantic-heavy": {"text_weight": 0.25, "semantic_weight": 0.75},
+    "text-heavy": {"text_weight": 0.6, "semantic_weight": 0.4},
+    "no-download-prior": {"download_prior": 0.0},
+}
+
+
+def evaluate(conn, cfg: dict, show: bool = False) -> dict:
+    hits3 = hits5 = expected_total = 0
+    rr = 0.0
+    per_query = []
+    for query, expected in QUERIES:
+        results = kb.search(conn, cfg, query, 5, False)
+        names = [r["name"].lower() for r in results]
+        if show:
+            print(f"\n{query}")
+            for i, r in enumerate(results, 1):
+                print(f"  {i}. {r['name']:<36} {r['match']:<10} {r['score']}")
+        got3 = sum(1 for e in expected if any(e in n for n in names[:3]))
+        got5 = sum(1 for e in expected if any(e in n for n in names[:5]))
+        hits3 += got3
+        hits5 += got5
+        expected_total += len(expected)
+        first = next((i for i, n in enumerate(names, 1) if any(e in n for e in expected)), 0)
+        rr += 1.0 / first if first else 0.0
+        per_query.append({"query": query, "hit3": got3, "hit5": got5, "expected": len(expected), "first_rank": first})
+    return {
+        "hit@3": round(hits3 / expected_total, 3),
+        "hit@5": round(hits5 / expected_total, 3),
+        "mrr": round(rr / len(QUERIES), 3),
+        "per_query": per_query,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="排序基准")
+    parser.add_argument("--variants", action="store_true", help="对比多组权重")
+    parser.add_argument("--show", action="store_true", help="打印每条查询的前 5 名")
+    parser.add_argument("--grid", action="store_true", help="网格搜索 download_prior × pi_specific 权重")
+    parser.add_argument("--json", action="store_true", help="输出 JSON")
+    args = parser.parse_args()
+
+    cfg = kb.load_config()
+    conn = kb.connect()
+    try:
+        if args.grid:
+            rows = []
+            for dp in (0.0, 0.05, 0.15):
+                for boost, penalty in ((1.3, 0.6), (1.15, 0.85), (1.0, 1.0)):
+                    merged = {**cfg, "download_prior": dp, "pi_specific_boost": boost, "generic_penalty": penalty}
+                    m = evaluate(conn, merged)
+                    rows.append({"download_prior": dp, "boost": boost, "penalty": penalty,
+                                 **{k: v for k, v in m.items() if k != "per_query"}})
+            rows.sort(key=lambda r: (-r["hit@5"], -r["hit@3"]))
+            print(f"{'dl_prior':>9} {'boost':>6} {'penalty':>8} {'hit@3':>7} {'hit@5':>7} {'mrr':>6}")
+            for r in rows:
+                print(f"{r['download_prior']:>9} {r['boost']:>6} {r['penalty']:>8} {r['hit@3']:>7} {r['hit@5']:>7} {r['mrr']:>6}")
+            return 0
+        if args.variants:
+            rows = []
+            for name, overrides in VARIANTS.items():
+                merged = {**cfg, **overrides}
+                metrics = evaluate(conn, merged)
+                rows.append({"variant": name, **{k: v for k, v in metrics.items() if k != "per_query"}})
+            if args.json:
+                print(json.dumps(rows, ensure_ascii=False, indent=2))
+            else:
+                print(f"{'variant':<20} {'hit@3':>7} {'hit@5':>7} {'mrr':>7}")
+                for r in rows:
+                    print(f"{r['variant']:<20} {r['hit@3']:>7} {r['hit@5']:>7} {r['mrr']:>7}")
+            return 0
+        metrics = evaluate(conn, cfg, show=args.show)
+        if args.json:
+            print(json.dumps(metrics, ensure_ascii=False, indent=2))
+        else:
+            print(f"hit@3={metrics['hit@3']} hit@5={metrics['hit@5']} mrr={metrics['mrr']}")
+            for q in metrics["per_query"]:
+                print(f"  {q['hit3']}/{q['expected']} first_rank={q['first_rank'] or '-'}  {q['query']}")
+        return 0
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -49,7 +49,8 @@ pi-pkg-kb/
 - 关键词：FTS5 bm25 × 查询词覆盖率 × 名称/描述命中加权
 - 语义：查询向量与包向量的余弦，池内 z-score 归一化
 - 融合：`text_weight 0.4` + `semantic_weight 0.6`
-- 先验：× (1 + 0.15·log10(1+月下载))；pi 专用包 ×1.3，蹭关键字的通用工具 ×0.6；年龄未达标 ×0.5
+- 先验（均可配置）：`download_prior`（当前 0）、`pi_specific_boost` / `generic_penalty`（当前 1.15 / 0.85）；年龄未达标 ×0.5
+- 权重由 `scripts/eval_ranking.py` 基准调优得出，改动前请先跑基准
 - verified 永远排在 quarantined 之前
 
 **安全约定**
@@ -83,10 +84,13 @@ pi-pkg-kb/
 | 2026-12-06 | 加语义检索（本地 embeddings） | 关键词无法覆盖同义改写与任务式描述；本地模型零成本 |
 | 2026-12-06 | 加 `pi_specific` 加权 | 高下载通用工具（上下文压缩、通用 CLI 等）在语义检索里霸榜 |
 | 2026-12-06 | 中文查询仅语义，并要求 agent 用英文查询 | embedding 模型是英文的，跨语言匹配不可靠；由 agent 翻译成本最低 |
+| 2026-12-06 | 嵌入范围扩到“年龄达标”的包（637），不只 verified（431） | 隔离区里年龄达标的包是 `include_unverified` 查询的主要候选，之前只有关键词分 |
+| 2026-12-06 | 去掉下载量排序先验，`pi_specific` 惩罚从 0.6 调到 0.85 | 基准显示下载量先验把高下载但弱相关的包顶上来；0.6 的惩罚会挤掉 `cc-safety-net` 这类相关但非 pi 专用的包 |
+| 2026-12-06 | 下载量阈值保持 500，不降到 250 | 仅因下载量被拦的 167 个包下载量集中在 340–440 的扎堆区间（自动化安装噪声），放宽只会引入噪声 |
 
 ## 6. 当前状态（2026-12-06）
 
-- 索引：5276 个包，verified 431，quarantined 4845；嵌入 431 条。
+- 索引：5276 个包，verified 431，quarantined 4845；嵌入 637 条（verified 431 + 年龄达标的隔离区 206）。
 - 同步：元数据、下载量、信任信号、评估、嵌入均已完成，无过期项。
 - 测试：15 个离线测试通过（门槛、pin、检索排序、语义与降级、同步去重与增量、翻页修复）。
 - 仓库：私有，`main` 分支，已推送。
@@ -96,6 +100,8 @@ pi-pkg-kb/
 
 ```bash
 python3 -m unittest discover -s tests -v          # 离线测试
+python3 scripts/eval_ranking.py                   # 排序基准（hit@3 / hit@5 / MRR）
+python3 scripts/eval_ranking.py --grid            # 权重网格搜索
 python3 kb.py status                               # 数量、新鲜度、最近同步
 python3 kb.py search --query "browser automation"  # 检索
 python3 kb.py all                                  # 全流程同步
@@ -110,3 +116,4 @@ python3 kb.py all                                  # 全流程同步
 | 2026-12-06 | 建立项目：同步、门槛评估、关键词检索、`search_pi_packages` 工具、`/pkg-kb` 命令 |
 | 2026-12-06 | 语义检索、`pi_specific` 加权、中文查询处理、元数据翻页修复、测试扩充 |
 | 2026-12-06 | 独立 git 仓库并推送；建立 WORKLIST 与本文档 |
+| 2026-12-06 | 语义池扩容（637 条向量）、排序权重按基准调优、新增 `scripts/eval_ranking.py` |

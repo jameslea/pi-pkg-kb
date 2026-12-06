@@ -10,6 +10,7 @@
 | `kb.py` | 同步、评估、检索的命令行（仅用 Python 标准库 + SQLite FTS5） |
 | `config.json` | 门槛与刷新周期 |
 | `tests/test_kb.py` | 离线测试（临时库 + 替换抓取函数，不联网） |
+| `scripts/eval_ranking.py` | 排序基准与权重调优 |
 
 索引库默认在 `~/.pi/agent/pkg-kb/packages.sqlite`，日志在同目录 `sync.log`。
 
@@ -31,9 +32,17 @@
 
 其余全部进 quarantined（隔离区），默认检索不返回。不满足门槛但用户已安装的包会被 pin（见下），保持可见。
 
-排序：关键词（FTS5 bm25 × 覆盖率 × 名称命中加权）与语义（embedding 余弦，池内 z-score 归一化）按 `text_weight` / `semantic_weight` 加权，再乘 (1 + 0.15·log10(1+月下载))；pi 专用包 ×1.3、蹭关键字的通用工具 ×0.6；年龄未达标的 ×0.5。verified 永远排在 quarantined 之前。
+排序：关键词（FTS5 bm25 × 覆盖率 × 名称命中加权）与语义（embedding 余弦，池内 z-score 归一化）按 `text_weight` / `semantic_weight` 加权；再乘可配置的先验 `download_prior`（当前 0）、`pi_specific_boost` / `generic_penalty`（当前 1.15 / 0.85）；年龄未达标的 ×0.5。verified 永远排在 quarantined 之前。
 
-语义检索：调用 LM Studio 的 OpenAI 兼容 `/embeddings`（默认 `text-embedding-nomic-embed-text-v1.5`，768 维），只给 verified 与 pinned 包建向量。接口不可用时自动降级为纯关键词，并在结果里提示。
+权重用基准调出来，改动前先跑：
+
+```bash
+python3 scripts/eval_ranking.py          # hit@3 / hit@5 / MRR
+python3 scripts/eval_ranking.py --grid   # download_prior × pi_specific 网格
+python3 scripts/eval_ranking.py --show   # 打印每条查询前 5 名
+```
+
+语义检索：调用 LM Studio 的 OpenAI 兼容 `/embeddings`（默认 `text-embedding-nomic-embed-text-v1.5`，768 维），给 verified、pinned 以及年龄 ≥`embed_age_days`（默认 90）的隔离区包建向量。接口不可用时自动降级为纯关键词，并在结果里提示。
 
 中文查询：embedding 模型是英文的，中文查询只走语义且效果差——工具描述里要求 agent 先把能力描述翻成英文再查。
 

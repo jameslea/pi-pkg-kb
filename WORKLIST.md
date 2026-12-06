@@ -13,13 +13,23 @@
   - c. 保留现状，但在工具结果里对中文查询给出更强的警告。
 - 验收：对 5 条中文任务描述，直接查询（不翻译）时前 3 名里至少 2 条相关。
 
-### 2. 语义池太小，安全类等查询召回不足
-- 问题：只有 verified（431 条）参与语义检索。`block dangerous shell commands` 这类查询前两名是 `pi-interactive-shell`、`pi-loop-police`，真正相关的安全/权限类包卡在年龄或下载量门槛外。
-- 方案：
-  - a. 扩大信任信号覆盖：对 quarantined 里“年龄达标但下载量未知 / 无 manifest / 无仓库”的包补齐下载量与 packument（当前 `candidate_names` 只覆盖年龄达标或高下载的包）。
-  - b. 给 `include_unverified=true` 也建向量（当前未验证包只有关键词分）。
-  - c. 复核门槛是否过严：统计“年龄 ≥90 天但因下载量 <500 被拦”的包数量，评估是否降到 250 或改为排序降权。
-- 验收：`block dangerous shell commands`、`prevent secret leaks` 两个查询前 3 名里出现安全/权限类包；verified 数量增长有据可查（记录门槛调整前后对比）。
+### 2. 语义池太小，安全类等查询召回不足（2026-12-06 已处理）
+
+**数据分析**
+- 年龄门槛是主过滤器：5276 个包里 4639 个发布不足 90 天；年龄达标的 637 个**全部已做信任检查**（原计划的“补齐信任信号”已无必要）。
+- 仅因下载量 <500 被拦的 167 个：下载量中位数 384、全部 ≥100，集中在 340–440 的扎堆区间（自动化安装噪声）。**结论：不降阈值**，保持 500。
+- 年龄达标但无 `pi` manifest 18 个、无公开仓库 46 个，保持拦截。
+- 两个验收查询在调优前已达标（`@xynogen/pix-gate`、`@aliou/pi-guardrails`、`pi-secret-guard` 进前 3），但 `cc-safety-net` 向量相似度排第 3 却被 `pi_specific` 的 0.6 惩罚挤出前 8。
+
+**已做**
+- 嵌入范围从 verified（431）扩到“年龄达标”（637），`include_unverified=true` 的查询现在也有语义分（`embed_age_days`）。
+- 排序权重改为配置驱动，并新增基准 `scripts/eval_ranking.py`（10 条查询 / 37 个期望片段，指标 hit@3、hit@5、MRR）。
+- 按基准调优：`download_prior` 0.15 → 0，`pi_specific` 1.3/0.6 → 1.15/0.85。结果 hit@3 0.432 → 0.459，hit@5 0.541 → 0.595，MRR 保持 1.0。
+- 复查：安全类两个查询前 3 名仍全部是安全/权限类包；通用工具相关性未被破坏（`context compression for very long sessions` → billion-context、billion-context-pi、pi-ultra-compact）。
+
+**遗留**
+- 基准规模小（10 条查询），1–2 个片段的差异接近噪声；索引增长后需用 `--grid` 复测权重。
+- 大量安全类包仍卡在 90 天年龄门槛外（`pi-deltabox`、`@pi-kit/permissions`、`@celljs/ta-permission-gate` 等），这是有意的隔离区设计，不改。
 
 ### 3. 语义检索依赖 LM Studio 在线
 - 问题：LM Studio 没跑或没加载 embedding 模型时退化为纯关键词，跨语言和同义改写能力消失。
@@ -67,3 +77,4 @@
 - 2026-12-06 元数据同步翻页 bug 修复（停滞检测误判，导致只刷新前 500 个包）。
 - 2026-12-06 语义检索、pi 专用包加权、中文查询仅语义 + 要求 agent 用英文查询。
 - 2026-12-06 独立 git 仓库。
+- 2026-12-06 语义池扩容 + 排序权重按基准调优（WORKLIST 第 2 项）。

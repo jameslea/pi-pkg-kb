@@ -46,6 +46,9 @@ DEFAULT_CONFIG = {
     "embedding_batch": 32,
     "semantic_weight": 0.6,
     "text_weight": 0.4,
+    "download_prior": 0.15,
+    "pi_specific_boost": 1.3,
+    "generic_penalty": 0.6,
     "embed_statuses": ["verified"],
 }
 
@@ -604,9 +607,16 @@ def cosine(a, b) -> float:
 def sync_embeddings(conn: sqlite3.Connection, cfg: dict, limit: int | None = None) -> str:
     statuses = cfg.get("embed_statuses") or ["verified"]
     marks = ",".join("?" * len(statuses))
+    min_age = cfg.get("embed_age_days")
     rows = conn.execute(
         f"SELECT * FROM packages WHERE status IN ({marks}) OR pinned=1", statuses
     ).fetchall()
+    if min_age:
+        # 年龄达标的隔离区包也建向量：它们是 include_unverified 查询的主要候选
+        for r in conn.execute("SELECT * FROM packages WHERE status NOT IN ({})".format(marks), statuses):
+            age = age_days(r["created_at"] or r["published_at"])
+            if age is not None and age >= min_age:
+                rows.append(r)
     model = cfg["embedding_model"]
     existing = {
         r["name"]: (r["hash"], r["model"])
@@ -796,9 +806,9 @@ def search(conn: sqlite3.Connection, cfg: dict, query: str, limit: int,
         if base <= 0:
             continue
         dl = r["downloads_month"] or 0
-        score = base * (1.0 + 0.15 * math.log10(1 + dl))
+        score = base * (1.0 + cfg.get("download_prior", 0.15) * math.log10(1 + dl))
         # 蹭 pi-package 关键字的通用工具降权，pi 专用包加权
-        score *= 1.3 if r["pi_specific"] else 0.6
+        score *= cfg.get("pi_specific_boost", 1.3) if r["pi_specific"] else cfg.get("generic_penalty", 0.6)
         age = age_days(r["created_at"] or r["published_at"])
         if age is not None and age < cfg["min_age_days"]:
             score *= 0.5

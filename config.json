@@ -17,5 +17,9 @@
   "text_weight": 0.4,
   "embed_statuses": [
     "verified"
-  ]
+  ],
+  "download_prior": 0.0,
+  "pi_specific_boost": 1.15,
+  "generic_penalty": 0.85,
+  "embed_age_days": 90
 }
