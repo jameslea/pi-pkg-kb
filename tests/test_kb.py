@@ -156,19 +156,33 @@ class KbTest(unittest.TestCase):
         self.assertTrue(any("语义检索不可用" in n for n in notes))
         self.assertIn("pi-old-good", [r["name"] for r in results])
 
-    def test_cjk_query_uses_semantics_only(self):
+    def test_cjk_query_expands_with_dictionary(self):
         kb.evaluate(self.conn, self.cfg)
         self.conn.execute(
             "UPDATE packages SET description='Headless Chrome driver for agents' WHERE name='pi-old-good'")
         self.conn.commit()
         kb.rebuild_fts(self.conn)
-        kb.fetch_embeddings = lambda texts, cfg: [[1.0, 0.0] if "Chrome" in t or "网页" in t else [0.0, 1.0] for t in texts]
+        kb.fetch_embeddings = lambda texts, cfg: [[1.0, 0.0] if "Chrome" in t or "web page" in t else [0.0, 1.0] for t in texts]
         kb.sync_embeddings(self.conn, self.cfg)
         notes = []
         results = kb.search(self.conn, self.cfg, "我想让 agent 打开网页", 8, False, notes)
-        self.assertTrue(any("仅按语义匹配" in n for n in notes))
-        self.assertEqual([r["name"] for r in results], ["pi-old-good"])
-        self.assertEqual(results[0]["match"], "语义")
+        self.assertTrue(any("已扩展英文检索词" in n for n in notes), notes)
+        self.assertIn("pi-old-good", [r["name"] for r in results])
+
+    def test_cjk_query_without_dictionary_hits_falls_back_to_semantics(self):
+        kb.evaluate(self.conn, self.cfg)
+        kb.fetch_embeddings = lambda texts, cfg: [[1.0, 0.0] for _ in texts]
+        kb.sync_embeddings(self.conn, self.cfg)
+        notes = []
+        kb.search(self.conn, self.cfg, "帮我搞定这件事", 8, False, notes)
+        self.assertTrue(any("仅按语义匹配" in n for n in notes), notes)
+
+    def test_augment_query_longest_match_first(self):
+        augmented, hits = kb.augment_query("我想做浏览器自动化并截图", self.cfg)
+        self.assertIn("browser automation", hits)
+        self.assertIn("screenshot", hits)
+        self.assertIn("browser automation", augmented)
+        self.assertEqual(kb.augment_query("no chinese here", self.cfg), ("no chinese here", []))
 
     def test_generic_packages_are_downweighted(self):
         kb.evaluate(self.conn, self.cfg)

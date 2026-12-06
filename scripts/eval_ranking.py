@@ -43,6 +43,16 @@ QUERIES: list[tuple[str, list[str]]] = [
     ("schedule recurring jobs", ["cron", "schedul", "timer", "loop"]),
 ]
 
+# 中文任务描述：直接查询（不翻译），用于评估中文词典扩展的效果
+ZH_QUERIES: list[tuple[str, list[str]]] = [
+    ("我想让 agent 自动打开网页并截图", ["browser", "playwright", "chrome", "wright", "screenshot"]),
+    ("让 agent 记住上次会话的内容", ["memory", "engram", "recall"]),
+    ("防止 agent 执行危险的 shell 命令", ["gate", "guardrail", "safety", "permission", "sandbox"]),
+    ("搜索网页并抓取内容", ["web", "search", "fetch"]),
+    ("把长任务拆给多个子代理并行执行", ["subagent", "background", "herd", "swarm", "fleet"]),
+    ("给终端输出加上语法高亮", ["pretty", "highlight", "tui", "markdown"]),
+]
+
 VARIANTS: dict[str, dict] = {
     "current": {},
     "mild-pi-specific": {"pi_specific_boost": 1.15, "generic_penalty": 0.85},
@@ -53,11 +63,11 @@ VARIANTS: dict[str, dict] = {
 }
 
 
-def evaluate(conn, cfg: dict, show: bool = False) -> dict:
+def evaluate(conn, cfg: dict, show: bool = False, queries=None) -> dict:
     hits3 = hits5 = expected_total = 0
     rr = 0.0
     per_query = []
-    for query, expected in QUERIES:
+    for query, expected in (queries or QUERIES):
         results = kb.search(conn, cfg, query, 5, False)
         names = [r["name"].lower() for r in results]
         if show:
@@ -72,10 +82,11 @@ def evaluate(conn, cfg: dict, show: bool = False) -> dict:
         first = next((i for i, n in enumerate(names, 1) if any(e in n for e in expected)), 0)
         rr += 1.0 / first if first else 0.0
         per_query.append({"query": query, "hit3": got3, "hit5": got5, "expected": len(expected), "first_rank": first})
+    total_queries = len(queries or QUERIES)
     return {
         "hit@3": round(hits3 / expected_total, 3),
         "hit@5": round(hits5 / expected_total, 3),
-        "mrr": round(rr / len(QUERIES), 3),
+        "mrr": round(rr / total_queries, 3),
         "per_query": per_query,
     }
 
@@ -85,6 +96,7 @@ def main() -> int:
     parser.add_argument("--variants", action="store_true", help="对比多组权重")
     parser.add_argument("--show", action="store_true", help="打印每条查询的前 5 名")
     parser.add_argument("--grid", action="store_true", help="网格搜索 download_prior × pi_specific 权重")
+    parser.add_argument("--zh", action="store_true", help="评估中文任务描述（不翻译直接查）")
     parser.add_argument("--json", action="store_true", help="输出 JSON")
     args = parser.parse_args()
 
@@ -117,7 +129,7 @@ def main() -> int:
                 for r in rows:
                     print(f"{r['variant']:<20} {r['hit@3']:>7} {r['hit@5']:>7} {r['mrr']:>7}")
             return 0
-        metrics = evaluate(conn, cfg, show=args.show)
+        metrics = evaluate(conn, cfg, show=args.show, queries=ZH_QUERIES if args.zh else None)
         if args.json:
             print(json.dumps(metrics, ensure_ascii=False, indent=2))
         else:

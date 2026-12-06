@@ -8,7 +8,8 @@
 |---|---|
 | `index.ts` | pi 扩展：注册工具 `search_pi_packages`、命令 `/pkg-kb`、启动时惰性刷新 |
 | `kb.py` | 同步、评估、检索的命令行（仅用 Python 标准库 + SQLite FTS5） |
-| `config.json` | 门槛与刷新周期 |
+| `config.json` | 门槛、刷新周期、检索权重、embedding 与改写配置 |
+| `zh_en_terms.json` | 中文能力词 → 英文检索词（可直接编辑） |
 | `tests/test_kb.py` | 离线测试（临时库 + 替换抓取函数，不联网） |
 | `scripts/eval_ranking.py` | 排序基准与权重调优 |
 
@@ -40,11 +41,16 @@
 python3 scripts/eval_ranking.py          # hit@3 / hit@5 / MRR
 python3 scripts/eval_ranking.py --grid   # download_prior × pi_specific 网格
 python3 scripts/eval_ranking.py --show   # 打印每条查询前 5 名
+python3 scripts/eval_ranking.py --zh     # 中文任务描述（不翻译直接查）
 ```
 
 语义检索：调用 LM Studio 的 OpenAI 兼容 `/embeddings`（默认 `text-embedding-nomic-embed-text-v1.5`，768 维），给 verified、pinned 以及年龄 ≥`embed_age_days`（默认 90）的隔离区包建向量。接口不可用时自动降级为纯关键词，并在结果里提示。
 
-中文查询：embedding 模型是英文的，中文查询只走语义且效果差——工具描述里要求 agent 先把能力描述翻成英文再查。
+中文查询（两层）：
+1. 词典扩展（默认）：`zh_en_terms.json`（约 100 条中文能力词 → 英文检索词）把命中的英文词追加到查询里，关键词与语义两部分都能用上。
+2. LLM 改写（可选，默认关闭）：`config.json` 的 `rewrite.enabled`，用 LM Studio 的 chat 模型把中文请求改写成英文短语，仅在词典未命中时触发；延迟约 9 秒（思考型模型），失败自动退回纯语义。
+
+embedding 模型是英文的，所以工具描述里仍要求 agent 优先用英文查询；中文直查的基准见下。
 
 ## 命令
 

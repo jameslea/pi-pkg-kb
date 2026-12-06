@@ -50,6 +50,15 @@ DEFAULT_CONFIG = {
     "pi_specific_boost": 1.3,
     "generic_penalty": 0.6,
     "embed_statuses": ["verified"],
+    "zh_terms_file": "zh_en_terms.json",
+    "rewrite": {
+        "enabled": False,
+        "base_url": "http://localhost:1234/v1",
+        "model": "google/gemma-4-e4b",
+        "max_tokens": 400,
+        "timeout": 60,
+        "max_queries": 3,
+    },
 }
 
 
@@ -694,16 +703,117 @@ def risk_flags(row: sqlite3.Row, cfg: dict) -> list[str]:
 
 
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_ZH_TERMS_CACHE: dict[str, str] | None = None
+
+
+def zh_en_terms(cfg: dict) -> dict[str, str]:
+    """中文能力词 → 英文检索词。文件缺失时返回空表（退化为纯语义）。"""
+    global _ZH_TERMS_CACHE
+    if _ZH_TERMS_CACHE is not None:
+        return _ZH_TERMS_CACHE
+    path = cfg.get("zh_terms_file") or "zh_en_terms.json"
+    if not os.path.isabs(path):
+        path = os.path.join(script_dir(), path)
+    terms: dict[str, str] = {}
+    if os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                terms = {k: v for k, v in json.load(fh).items() if not k.startswith("_")}
+        except Exception as exc:  # noqa: BLE001
+            log(f"中文词典读取失败: {exc}")
+    _ZH_TERMS_CACHE = terms
+    return terms
+
+
+def augment_query(query: str, cfg: dict) -> tuple[str, list[str]]:
+    """把中文查询扩展成「原文 + 命中的英文检索词」。"""
+    terms = zh_en_terms(cfg)
+    hits: list[str] = []
+    for zh in sorted(terms, key=len, reverse=True):
+        if zh in query:
+            en = terms[zh]
+            if en not in hits:
+                hits.append(en)
+    if not hits:
+        return query, []
+    return f"{query} {' '.join(hits)}", hits
+
+
+def rewrite_query(query: str, cfg: dict) -> list[str]:
+    """可选：用本地 chat 模型把中文请求改写成英文检索短语。失败返回空列表。"""
+    rw = cfg.get("rewrite") or {}
+    if not rw.get("enabled"):
+        return []
+    prompt = (
+        "Convert this Chinese request into 2 short English search phrases for finding a coding-agent extension. "
+        "Reply with ONLY a JSON array of strings.\n"
+        f"Request: {query}"
+    )
+    body = json.dumps(
+        {
+            "model": rw.get("model"),
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": rw.get("max_tokens", 400),
+            "temperature": 0,
+        }
+    ).encode()
+    url = (rw.get("base_url") or "").rstrip("/") + "/chat/completions"
+    try:
+        req = urllib.request.Request(url, data=body, headers={**UA, "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=rw.get("timeout", 60)) as resp:
+            data = json.loads(resp.read().decode())
+        msg = data["choices"][0]["message"]
+        text = msg.get("content") or msg.get("reasoning_content") or ""
+        match = re.search(r"\[.*?\]", text, re.S)
+        phrases = json.loads(match.group(0)) if match else []
+        return [p.strip() for p in phrases if isinstance(p, str) and p.strip()][: rw.get("max_queries", 3)]
+    except Exception as exc:  # noqa: BLE001
+        log(f"查询改写失败: {exc}")
+        return []
 
 
 def search(conn: sqlite3.Connection, cfg: dict, query: str, limit: int,
            include_unverified: bool, notes: list[str] | None = None) -> list[dict]:
-    tokens = [t.lower() for t in TOKEN_RE.findall(query)]
+    original = query
     cjk = bool(CJK_RE.search(query))
-    match = None if cjk else fts_query(query)
+    rewritten: list[str] = []
+    if cjk:
+        query, zh_hits = augment_query(query, cfg)
+        if zh_hits:
+            if notes is not None:
+                notes.append("中文查询：已扩展英文检索词 " + ", ".join(zh_hits))
+        else:
+            rewrite_enabled = bool((cfg.get("rewrite") or {}).get("enabled"))
+            rewritten = rewrite_query(original, cfg)
+            if rewritten and notes is not None:
+                notes.append("中文查询：已改写为 " + " / ".join(rewritten))
+            elif notes is not None:
+                if rewrite_enabled:
+                    notes.append("中文查询未命中词典，改写也未返回结果：仅按语义匹配，结果可能不准")
+                else:
+                    notes.append("中文查询未命中词典且未启用改写（config.json 的 rewrite.enabled）：仅按语义匹配，结果可能不准")
+    tokens = [t.lower() for t in TOKEN_RE.findall(query)]
+    match = None if (cjk and not zh_hits and not rewritten) else fts_query(query)
     text_rows: list[sqlite3.Row] = []
-    if cjk and notes is not None:
-        notes.append("中文查询：仅按语义匹配")
+    if rewritten:
+        # 改写出的每个英文短语各取一批候选，合并后统一打分
+        for phrase in rewritten:
+            sub = fts_query(phrase)
+            if not sub:
+                continue
+            try:
+                text_rows += conn.execute(
+                    """
+                    SELECT p.*, bm25(package_fts, 8.0, 4.0, 2.0, 1.0) AS rank
+                    FROM package_fts JOIN packages p ON p.name = package_fts.name
+                    WHERE package_fts MATCH ? AND p.status='verified'
+                    ORDER BY rank LIMIT 60
+                    """,
+                    (sub,),
+                ).fetchall()
+            except sqlite3.Error as exc:
+                log(f"FTS 查询失败: {exc}")
+        query = original + " " + " ".join(rewritten)
 
     def fts_pool(status_filter: str, pool_limit: int) -> list[sqlite3.Row]:
         if not match:
