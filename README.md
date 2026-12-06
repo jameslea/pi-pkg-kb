@@ -44,17 +44,20 @@ python3 scripts/eval_ranking.py --show   # 打印每条查询前 5 名
 python3 scripts/eval_ranking.py --zh     # 中文任务描述（不翻译直接查）
 ```
 
-语义检索：调用 OpenAI 兼容的 `/embeddings`，后端在 `config.json` 的 `embedding_backends` 里按顺序配置（默认只有 LM Studio 的 `text-embedding-nomic-embed-text-v1.5`，768 维）。给 verified、pinned 以及年龄 ≥`embed_age_days`（默认 90）的隔离区包建向量。
+语义检索：调用 OpenAI 兼容的 `/embeddings`，后端在 `config.json` 的 `embedding_backends` 里按顺序配置。默认用 LM Studio 的 `text-embedding-embeddinggemma-300m`（768 维，多语），并带上任务前缀（`embedding_doc_prefix` / `embedding_query_prefix`）。给 verified、pinned 以及年龄 ≥`embed_age_days`（默认 90）的隔离区包建向量。
+
+模型选择依据（638 篇文档、10 条中文 + 10 条英文查询的纯向量与全流程评测）：nomic 对中文几乎无效（hit@3 0.03）；EmbeddingGemma 中文 0.39、英文 0.54；bge-m3 中文 0.31、英文 0.46——gemma 全面不差于 bge-m3，所以用 gemma。
 
 - 查询时依次尝试各后端；全部失败则降级为纯关键词，并在结果里写明失败的后端与错误。
 - 建索引只用第一个后端，避免混用不同模型的向量空间；查询也只用与索引向量同模型的后端，否则视为语义不可用。
 - 加第二个后端（例如 Ollama）：在 `embedding_backends` 里追加 `{"name": "ollama", "base_url": "http://localhost:11434/v1", "model": "nomic-embed-text"}`，注意模型必须与索引向量一致，否则要先重建索引。
 
-中文查询（两层）：
-1. 词典扩展（默认）：`zh_en_terms.json`（约 100 条中文能力词 → 英文检索词）把命中的英文词追加到查询里，关键词与语义两部分都能用上。
+中文查询（三层）：
+0. 原文里的英文词（GitHub、issue、shell、MCP 等）始终参与关键词匹配。
+1. 词典扩展（默认）：`zh_en_terms.json`（约 100 条中文能力词 → 英文检索词）。`zh_dictionary_mode` 控制作用范围：`fts`（默认，只给关键词用，向量保留中文原文，实测最好）、`both`、`off`。
 2. LLM 改写（可选，默认关闭）：`config.json` 的 `rewrite.enabled`，用 LM Studio 的 chat 模型把中文请求改写成英文短语，仅在词典未命中时触发；延迟约 9 秒（思考型模型），失败自动退回纯语义。
 
-embedding 模型是英文的，所以工具描述里仍要求 agent 优先用英文查询；中文直查的基准见下。
+工具描述仍建议 agent 优先用英文查询，但中文直查已可用：`python3 scripts/eval_ranking.py --zh` 当前 hit@3 0.69 / hit@5 0.75 / MRR 0.90（英文 hit@3 0.73 / hit@5 0.78 / MRR 1.0）。
 
 ## 命令
 

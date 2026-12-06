@@ -41,6 +41,8 @@ DEFAULT_CONFIG = {
     "search_default_limit": 8,
     "max_unverified_results": 5,
     "downloads_max_per_run": 1500,
+    "embedding_doc_prefix": "",
+    "embedding_query_prefix": "",
     "embedding_backends": [
         {"name": "lm-studio", "base_url": "http://localhost:1234/v1",
          "model": "text-embedding-nomic-embed-text-v1.5"},
@@ -54,6 +56,7 @@ DEFAULT_CONFIG = {
     "embed_statuses": ["verified"],
     "embed_age_days": 90,
     "zh_terms_file": "zh_en_terms.json",
+    "zh_dictionary_mode": "fts",
     "rewrite": {
         "enabled": False,
         "base_url": "http://localhost:1234/v1",
@@ -604,7 +607,7 @@ def evaluate(conn: sqlite3.Connection, cfg: dict) -> str:
 
 # ---------- 向量：嵌入与相似度 ----------
 
-def embed_text(row) -> str:
+def embed_text(row, cfg: dict | None = None) -> str:
     keywords = row["keywords"] or ""
     try:
         keywords = " ".join(json.loads(keywords))
@@ -615,7 +618,9 @@ def embed_text(row) -> str:
         parts.append(f"keywords: {keywords}")
     if row["readme_snippet"]:
         parts.append(row["readme_snippet"][:600])
-    return " | ".join(parts)[:1500]
+    text = " | ".join(parts)[:1500]
+    prefix = (cfg or {}).get("embedding_doc_prefix") or ""
+    return f"{prefix}{text}" if prefix else text
 
 
 def text_hash(text: str, model: str) -> str:
@@ -674,7 +679,7 @@ def sync_embeddings(conn: sqlite3.Connection, cfg: dict, limit: int | None = Non
     }
     todo = []
     for r in rows:
-        text = embed_text(r)
+        text = embed_text(r, cfg)
         h = text_hash(text, model)
         if existing.get(r["name"]) != (h, model):
             todo.append((r["name"], text, h))
@@ -819,23 +824,31 @@ def search(conn: sqlite3.Connection, cfg: dict, query: str, limit: int,
     original = query
     cjk = bool(CJK_RE.search(query))
     rewritten: list[str] = []
+    zh_hits: list[str] = []
+    mode = cfg.get("zh_dictionary_mode", "both")
+    fts_text = query
+    embed_query = query
     if cjk:
-        query, zh_hits = augment_query(query, cfg)
-        if zh_hits:
+        augmented, zh_hits = augment_query(query, cfg)
+        if zh_hits and mode != "off":
+            # both：关键词与向量都用扩展词；fts：只给关键词用，向量保留中文原文
+            fts_text = augmented
+            embed_query = augmented if mode == "both" else original
             if notes is not None:
                 notes.append("中文查询：已扩展英文检索词 " + ", ".join(zh_hits))
-        else:
+        elif not zh_hits:
             rewrite_enabled = bool((cfg.get("rewrite") or {}).get("enabled"))
             rewritten = rewrite_query(original, cfg)
             if rewritten and notes is not None:
                 notes.append("中文查询：已改写为 " + " / ".join(rewritten))
             elif notes is not None:
                 if rewrite_enabled:
-                    notes.append("中文查询未命中词典，改写也未返回结果：仅按语义匹配，结果可能不准")
+                    notes.append("中文查询未命中词典，改写也未返回结果：按原文英文词 + 语义匹配，结果可能不准")
                 else:
-                    notes.append("中文查询未命中词典且未启用改写（config.json 的 rewrite.enabled）：仅按语义匹配，结果可能不准")
-    tokens = [t.lower() for t in TOKEN_RE.findall(query)]
-    match = None if (cjk and not zh_hits and not rewritten) else fts_query(query)
+                    notes.append("中文查询未命中词典且未启用改写（config.json 的 rewrite.enabled）：按原文英文词 + 语义匹配，结果可能不准")
+    tokens = [t.lower() for t in TOKEN_RE.findall(fts_text)]
+    # 中文查询也要保留原文里的 ASCII 词（GitHub、issue、shell、MCP 等）做关键词匹配
+    match = fts_query(fts_text)
     text_rows: list[sqlite3.Row] = []
     if rewritten:
         # 改写出的每个英文短语各取一批候选，合并后统一打分
@@ -855,7 +868,8 @@ def search(conn: sqlite3.Connection, cfg: dict, query: str, limit: int,
                 ).fetchall()
             except sqlite3.Error as exc:
                 log(f"FTS 查询失败: {exc}")
-        query = original + " " + " ".join(rewritten)
+        fts_text = original + " " + " ".join(rewritten)
+        embed_query = fts_text
 
     def fts_pool(status_filter: str, pool_limit: int) -> list[sqlite3.Row]:
         if not match:
@@ -878,7 +892,7 @@ def search(conn: sqlite3.Connection, cfg: dict, query: str, limit: int,
     if include_unverified:
         text_rows += fts_pool(" AND p.status!='verified'", 100)
     if len(text_rows) < 5:
-        like = f"%{query.strip()}%"
+        like = f"%{fts_text.strip()}%"
         extra = conn.execute(
             "SELECT *, 0 AS rank FROM packages WHERE (name LIKE ? OR description LIKE ?)"
             + ("" if include_unverified else " AND status='verified'")
@@ -913,7 +927,8 @@ def search(conn: sqlite3.Connection, cfg: dict, query: str, limit: int,
     try:
         if not usable:
             raise RuntimeError(f"没有与索引向量模型（{stored_model}）一致的后端")
-        qvec = fetch_embeddings([query], {**cfg, "embedding_backends": usable})[0]
+        qprefix = cfg.get("embedding_query_prefix") or ""
+        qvec = fetch_embeddings([qprefix + embed_query], {**cfg, "embedding_backends": usable})[0]
         scope = "" if include_unverified else " AND p.status='verified'"
         vrows = conn.execute(
             f"SELECT e.name, e.vec FROM embeddings e JOIN packages p ON p.name=e.name WHERE 1=1{scope}"

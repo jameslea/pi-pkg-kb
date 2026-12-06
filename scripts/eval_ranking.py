@@ -7,6 +7,7 @@
     python3 scripts/eval_ranking.py --show          # 打印每条查询的前 5 名
 
 指标：hit@3 / hit@5（期望片段命中数 ÷ 期望片段总数）与 MRR（第一个命中结果的倒数排名）。
+相关性按「包名 + 描述」判定（只看包名会漏掉描述里命中的相关结果）。
 依赖已同步的索引库；语义检索需要 embedding 服务可用，否则只评估关键词部分。
 """
 
@@ -51,6 +52,10 @@ ZH_QUERIES: list[tuple[str, list[str]]] = [
     ("搜索网页并抓取内容", ["web", "search", "fetch"]),
     ("把长任务拆给多个子代理并行执行", ["subagent", "background", "herd", "swarm", "fleet"]),
     ("给终端输出加上语法高亮", ["pretty", "highlight", "tui", "markdown"]),
+    ("连接 MCP 服务器", ["mcp"]),
+    ("帮我审查代码改动", ["review", "diff", "lint"]),
+    ("每天定时执行任务", ["cron", "schedul", "timer", "loop"]),
+    ("在 GitHub 上管理 issue", ["issue", "github", "ticket"]),
 ]
 
 VARIANTS: dict[str, dict] = {
@@ -69,7 +74,8 @@ def evaluate(conn, cfg: dict, show: bool = False, queries=None) -> dict:
     per_query = []
     for query, expected in (queries or QUERIES):
         results = kb.search(conn, cfg, query, 5, False)
-        names = [r["name"].lower() for r in results]
+        # 相关性按「名称 + 描述」判定，只看包名会漏掉描述里命中的相关结果
+        names = [f"{r['name']} {r['description'] or ''}".lower() for r in results]
         if show:
             print(f"\n{query}")
             for i, r in enumerate(results, 1):

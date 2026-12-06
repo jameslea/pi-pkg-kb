@@ -33,7 +33,10 @@
     {
       "name": "lm-studio",
       "base_url": "http://localhost:1234/v1",
-      "model": "text-embedding-nomic-embed-text-v1.5"
+      "model": "text-embedding-embeddinggemma-300m"
     }
-  ]
+  ],
+  "embedding_doc_prefix": "title: none | text: ",
+  "embedding_query_prefix": "task: search result | query: ",
+  "zh_dictionary_mode": "fts"
 }

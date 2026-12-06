@@ -175,7 +175,7 @@ class KbTest(unittest.TestCase):
         kb.sync_embeddings(self.conn, self.cfg)
         notes = []
         kb.search(self.conn, self.cfg, "帮我搞定这件事", 8, False, notes)
-        self.assertTrue(any("仅按语义匹配" in n for n in notes), notes)
+        self.assertTrue(any("按原文英文词 + 语义匹配" in n for n in notes), notes)
 
     def test_augment_query_longest_match_first(self):
         augmented, hits = kb.augment_query("我想做浏览器自动化并截图", self.cfg)

@@ -34,7 +34,7 @@ pi-pkg-kb/
 - 包元数据：npm registry 搜索接口 `keywords:pi-package`，每页 250 条，去重翻页（该接口约 5250 条后开始重复，需按“本次运行内是否重复”判断停滞）。
 - 下载量：`api.npmjs.org/downloads/point/last-month`；批量接口不支持 scoped 包，scoped 只能单查。
 - 信任信号：packument 的 `pi` manifest、`repository`、install 脚本、`dist.attestations`、maintainers、`time.created`、README 摘要。
-- 语义向量：OpenAI 兼容的 `/embeddings`，后端在 `embedding_backends` 里按顺序配置（默认 LM Studio 的 `text-embedding-nomic-embed-text-v1.5`，768 维），支持多后端回退与模型一致性校验。
+- 语义向量：OpenAI 兼容的 `/embeddings`，后端在 `embedding_backends` 里按顺序配置（默认 LM Studio 的 `text-embedding-embeddinggemma-300m`，768 维，带任务前缀），支持多后端回退与模型一致性校验。
 
 **verified 门槛**（`config.json` 可调）
 - 发布 ≥90 天（优先用 packument 的 `time.created`）
@@ -83,7 +83,10 @@ pi-pkg-kb/
 | 2026-12-06 | 修复元数据翻页 bug | 停滞检测把“库里已有的包”当成重复页，只刷新前 500 个包，其余包会因 `last_seen_at` 过期被降级 |
 | 2026-12-06 | 加语义检索（本地 embeddings） | 关键词无法覆盖同义改写与任务式描述；本地模型零成本 |
 | 2026-12-06 | 加 `pi_specific` 加权 | 高下载通用工具（上下文压缩、通用 CLI 等）在语义检索里霸榜 |
-| 2026-12-06 | 中文查询改为“词典扩展优先 + 可选 LLM 改写” | 纯语义的中文基线 hit@3 只有 0.04；词典扩展零延迟、离线，把中文基准提到 0.40，英文无回归 |
+| 2026-12-06 | 中文查询改为“原文英文词 + 词典扩展 + 可选 LLM 改写” | 纯语义的中文基线 hit@3 只有 0.04；词典扩展零延迟、离线 |
+| 2026-12-06 | embedding 从 nomic 换成 EmbeddingGemma-300m | nomic 对中文几乎无效（纯向量 hit@3 0.03），gemma 中文 0.39、英文 0.54；实测 bge-m3 中文 0.31、英文 0.46，不优于 gemma |
+| 2026-12-06 | 修正排序基准的相关性判定 | 原先只按包名判定，描述命中不算，导致中文与英文分数被严重低估 |
+| 2026-12-06 | 词典默认只作用于关键词（`zh_dictionary_mode=fts`） | 把英文扩展词塞进向量查询会干扰多语模型；实测 `fts` 优于 `both` 与 `off` |
 | 2026-12-06 | LLM 改写默认关闭 | 思考型模型延迟约 9 秒且偶尔解析失败，只适合作为词典未命中时的兜底 |
 | 2026-12-06 | embedding 支持多后端，建索引只用主后端 | 不同模型的向量空间不可混用；查询回退到同模型的备用后端即可，异模型视为不可用 |
 | 2026-12-06 | 嵌入范围扩到“年龄达标”的包（637），不只 verified（431） | 隔离区里年龄达标的包是 `include_unverified` 查询的主要候选，之前只有关键词分 |
@@ -92,7 +95,8 @@ pi-pkg-kb/
 
 ## 6. 当前状态（2026-12-06）
 
-- 索引：5276 个包，verified 431，quarantined 4845；嵌入 637 条（verified 431 + 年龄达标的隔离区 206）。
+- 索引：5276 个包，verified 431，quarantined 4845；嵌入 638 条（verified 431 + 年龄达标的隔离区 207）。
+- 基准：英文 10 条 hit@3 0.730 / hit@5 0.784 / MRR 1.0；中文 10 条（不翻译直接查）hit@3 0.694 / hit@5 0.750 / MRR 0.90。
 - 同步：元数据、下载量、信任信号、评估、嵌入均已完成，无过期项。
 - 测试：20 个离线测试通过（门槛、pin、检索排序、语义与降级、多后端回退与模型一致性、中文词典扩展、同步去重与增量、翻页修复）。
 - 仓库：私有，`main` 分支，已推送。
@@ -122,3 +126,4 @@ python3 kb.py all                                  # 全流程同步
 | 2026-12-06 | 语义池扩容（637 条向量）、排序权重按基准调优、新增 `scripts/eval_ranking.py` |
 | 2026-12-06 | 中文查询：新增 `zh_en_terms.json` 词典扩展与可选 LLM 改写，中文基准 hit@3 0.04 → 0.40 |
 | 2026-12-06 | embedding 多后端回退、模型一致性校验、降级提示增强；P0 三项全部完成 |
+| 2026-12-06 | 中文检索第二轮：换 EmbeddingGemma、修基准判定与 ASCII 词缺陷、词典模式可配 |
