@@ -41,8 +41,10 @@ DEFAULT_CONFIG = {
     "search_default_limit": 8,
     "max_unverified_results": 5,
     "downloads_max_per_run": 1500,
-    "embedding_base_url": "http://localhost:1234/v1",
-    "embedding_model": "text-embedding-nomic-embed-text-v1.5",
+    "embedding_backends": [
+        {"name": "lm-studio", "base_url": "http://localhost:1234/v1",
+         "model": "text-embedding-nomic-embed-text-v1.5"},
+    ],
     "embedding_batch": 32,
     "semantic_weight": 0.6,
     "text_weight": 0.4,
@@ -50,6 +52,7 @@ DEFAULT_CONFIG = {
     "pi_specific_boost": 1.3,
     "generic_penalty": 0.6,
     "embed_statuses": ["verified"],
+    "embed_age_days": 90,
     "zh_terms_file": "zh_en_terms.json",
     "rewrite": {
         "enabled": False,
@@ -159,17 +162,52 @@ def fetch_packument(name: str) -> dict:
     return http_get_json(REGISTRY_URL + urllib.parse.quote(name, safe=""))
 
 
-def fetch_embeddings(texts: list[str], cfg: dict) -> list[list[float]]:
-    """调用 OpenAI 兼容的 /embeddings 接口（LM Studio）。失败时抛异常，由调用方降级。"""
-    if not texts:
-        return []
-    url = cfg["embedding_base_url"].rstrip("/") + "/embeddings"
-    body = json.dumps({"model": cfg["embedding_model"], "input": texts}).encode()
+LAST_EMBEDDING_BACKEND: str | None = None
+
+
+def embedding_backends(cfg: dict) -> list[dict]:
+    """返回按优先级排列的 embedding 后端；兼容旧的 embedding_base_url / embedding_model。"""
+    backends = cfg.get("embedding_backends")
+    if backends:
+        return [b for b in backends if b.get("base_url") and b.get("model")]
+    if cfg.get("embedding_base_url") and cfg.get("embedding_model"):
+        return [{"name": "default", "base_url": cfg["embedding_base_url"], "model": cfg["embedding_model"]}]
+    return []
+
+
+def _post_embeddings(backend: dict, texts: list[str]) -> list[list[float]]:
+    url = backend["base_url"].rstrip("/") + "/embeddings"
+    body = json.dumps({"model": backend["model"], "input": texts}).encode()
     req = urllib.request.Request(url, data=body, headers={**UA, "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=180) as resp:
         data = json.loads(resp.read().decode())
     items = sorted(data.get("data") or [], key=lambda item: item.get("index", 0))
+    if len(items) != len(texts):
+        raise RuntimeError(f"返回 {len(items)} 条向量，期望 {len(texts)} 条")
     return [item["embedding"] for item in items]
+
+
+def fetch_embeddings(texts: list[str], cfg: dict, primary_only: bool = False) -> list[list[float]]:
+    """调用 OpenAI 兼容的 /embeddings。全部后端失败时抛异常，由调用方降级为纯关键词。
+
+    primary_only=True 时只用第一个后端：建索引不能混用不同模型的向量空间。
+    """
+    global LAST_EMBEDDING_BACKEND
+    if not texts:
+        return []
+    backends = embedding_backends(cfg)
+    if primary_only:
+        backends = backends[:1]
+    errors = []
+    for backend in backends:
+        try:
+            vectors = _post_embeddings(backend, texts)
+            LAST_EMBEDDING_BACKEND = backend.get("name") or backend["base_url"]
+            return vectors
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{backend.get('name') or backend['base_url']}: {exc}")
+    LAST_EMBEDDING_BACKEND = None
+    raise RuntimeError("; ".join(errors) or "没有配置 embedding 后端")
 
 
 # ---------- 数据库 ----------
@@ -626,7 +664,10 @@ def sync_embeddings(conn: sqlite3.Connection, cfg: dict, limit: int | None = Non
             age = age_days(r["created_at"] or r["published_at"])
             if age is not None and age >= min_age:
                 rows.append(r)
-    model = cfg["embedding_model"]
+    backends = embedding_backends(cfg)
+    if not backends:
+        return "no embedding backend configured"
+    model = backends[0]["model"]
     existing = {
         r["name"]: (r["hash"], r["model"])
         for r in conn.execute("SELECT name, hash, model FROM embeddings")
@@ -646,9 +687,9 @@ def sync_embeddings(conn: sqlite3.Connection, cfg: dict, limit: int | None = Non
     for i in range(0, len(todo), batch):
         chunk = todo[i : i + batch]
         try:
-            vectors = fetch_embeddings([t for _, t, _ in chunk], cfg)
+            vectors = fetch_embeddings([t for _, t, _ in chunk], cfg, primary_only=True)
         except Exception as exc:  # noqa: BLE001
-            log(f"embed 失败（已跳过本批）: {exc}")
+            log(f"embed 失败（已中止，避免混用不同模型的向量）: {exc}")
             break
         for (name, _text, h), vec in zip(chunk, vectors):
             conn.execute(
@@ -665,6 +706,7 @@ def sync_embeddings(conn: sqlite3.Connection, cfg: dict, limit: int | None = Non
         if i % (batch * 5) == 0:
             log(f"embed {i}/{len(todo)}")
     set_meta(conn, "embeddings_synced_at", iso(now()))
+    set_meta(conn, "embedding_model", model)
     conn.commit()
     return f"candidates={len(todo)} embedded={done} model={model}"
 
@@ -866,8 +908,12 @@ def search(conn: sqlite3.Connection, cfg: dict, query: str, limit: int,
 
     # 语义检索：查询向量与已嵌入的包做余弦相似度
     vec_scores: dict[str, float] = {}
+    stored_model = get_meta(conn, "embedding_model")
+    usable = [b for b in embedding_backends(cfg) if not stored_model or b["model"] == stored_model]
     try:
-        qvec = fetch_embeddings([query], cfg)[0]
+        if not usable:
+            raise RuntimeError(f"没有与索引向量模型（{stored_model}）一致的后端")
+        qvec = fetch_embeddings([query], {**cfg, "embedding_backends": usable})[0]
         scope = "" if include_unverified else " AND p.status='verified'"
         vrows = conn.execute(
             f"SELECT e.name, e.vec FROM embeddings e JOIN packages p ON p.name=e.name WHERE 1=1{scope}"
@@ -885,6 +931,9 @@ def search(conn: sqlite3.Connection, cfg: dict, query: str, limit: int,
     except Exception as exc:  # noqa: BLE001
         if notes is not None:
             notes.append(f"语义检索不可用，仅按关键词匹配（{exc}）")
+        semantic_backend = None
+    else:
+        semantic_backend = LAST_EMBEDDING_BACKEND
 
     missing = [n for n in vec_scores if n not in rows_by_name]
     for i in range(0, len(missing), 200):
@@ -950,6 +999,11 @@ def search(conn: sqlite3.Connection, cfg: dict, query: str, limit: int,
             }
         )
     return out
+
+
+def kb_search_semantic_available() -> bool:
+    """最近一次 search 是否成功用到语义向量。"""
+    return LAST_EMBEDDING_BACKEND is not None
 
 
 def format_results(results: list[dict], query: str, conn: sqlite3.Connection,
@@ -1152,7 +1206,11 @@ def main(argv: list[str] | None = None) -> int:
             notes: list[str] = []
             results = search(conn, cfg, args.query, limit, args.include_unverified, notes)
             if args.json:
-                print(json.dumps({"results": results, "notes": notes}, ensure_ascii=False, indent=2))
+                print(json.dumps({
+                    "results": results,
+                    "notes": notes,
+                    "semantic": {"available": kb_search_semantic_available(), "backend": LAST_EMBEDDING_BACKEND},
+                }, ensure_ascii=False, indent=2))
             else:
                 print(format_results(results, args.query, conn, args.include_unverified, notes))
             return 0

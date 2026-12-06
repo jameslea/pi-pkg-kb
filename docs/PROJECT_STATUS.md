@@ -34,7 +34,7 @@ pi-pkg-kb/
 - 包元数据：npm registry 搜索接口 `keywords:pi-package`，每页 250 条，去重翻页（该接口约 5250 条后开始重复，需按“本次运行内是否重复”判断停滞）。
 - 下载量：`api.npmjs.org/downloads/point/last-month`；批量接口不支持 scoped 包，scoped 只能单查。
 - 信任信号：packument 的 `pi` manifest、`repository`、install 脚本、`dist.attestations`、maintainers、`time.created`、README 摘要。
-- 语义向量：OpenAI 兼容的 `/embeddings`（默认 LM Studio 的 `text-embedding-nomic-embed-text-v1.5`，768 维）。
+- 语义向量：OpenAI 兼容的 `/embeddings`，后端在 `embedding_backends` 里按顺序配置（默认 LM Studio 的 `text-embedding-nomic-embed-text-v1.5`，768 维），支持多后端回退与模型一致性校验。
 
 **verified 门槛**（`config.json` 可调）
 - 发布 ≥90 天（优先用 packument 的 `time.created`）
@@ -85,6 +85,7 @@ pi-pkg-kb/
 | 2026-12-06 | 加 `pi_specific` 加权 | 高下载通用工具（上下文压缩、通用 CLI 等）在语义检索里霸榜 |
 | 2026-12-06 | 中文查询改为“词典扩展优先 + 可选 LLM 改写” | 纯语义的中文基线 hit@3 只有 0.04；词典扩展零延迟、离线，把中文基准提到 0.40，英文无回归 |
 | 2026-12-06 | LLM 改写默认关闭 | 思考型模型延迟约 9 秒且偶尔解析失败，只适合作为词典未命中时的兜底 |
+| 2026-12-06 | embedding 支持多后端，建索引只用主后端 | 不同模型的向量空间不可混用；查询回退到同模型的备用后端即可，异模型视为不可用 |
 | 2026-12-06 | 嵌入范围扩到“年龄达标”的包（637），不只 verified（431） | 隔离区里年龄达标的包是 `include_unverified` 查询的主要候选，之前只有关键词分 |
 | 2026-12-06 | 去掉下载量排序先验，`pi_specific` 惩罚从 0.6 调到 0.85 | 基准显示下载量先验把高下载但弱相关的包顶上来；0.6 的惩罚会挤掉 `cc-safety-net` 这类相关但非 pi 专用的包 |
 | 2026-12-06 | 下载量阈值保持 500，不降到 250 | 仅因下载量被拦的 167 个包下载量集中在 340–440 的扎堆区间（自动化安装噪声），放宽只会引入噪声 |
@@ -93,7 +94,7 @@ pi-pkg-kb/
 
 - 索引：5276 个包，verified 431，quarantined 4845；嵌入 637 条（verified 431 + 年龄达标的隔离区 206）。
 - 同步：元数据、下载量、信任信号、评估、嵌入均已完成，无过期项。
-- 测试：17 个离线测试通过（门槛、pin、检索排序、语义与降级、中文词典扩展、同步去重与增量、翻页修复）。
+- 测试：20 个离线测试通过（门槛、pin、检索排序、语义与降级、多后端回退与模型一致性、中文词典扩展、同步去重与增量、翻页修复）。
 - 仓库：私有，`main` 分支，已推送。
 - 已知局限见 [WORKLIST.md](../WORKLIST.md)：中文查询依赖 agent 翻译、语义池偏小导致部分查询召回不足、语义检索依赖 embedding 服务在线。
 
@@ -120,3 +121,4 @@ python3 kb.py all                                  # 全流程同步
 | 2026-12-06 | 独立 git 仓库并推送；建立 WORKLIST 与本文档 |
 | 2026-12-06 | 语义池扩容（637 条向量）、排序权重按基准调优、新增 `scripts/eval_ranking.py` |
 | 2026-12-06 | 中文查询：新增 `zh_en_terms.json` 词典扩展与可选 LLM 改写，中文基准 hit@3 0.04 → 0.40 |
+| 2026-12-06 | embedding 多后端回退、模型一致性校验、降级提示增强；P0 三项全部完成 |

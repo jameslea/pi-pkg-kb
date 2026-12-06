@@ -44,7 +44,11 @@ python3 scripts/eval_ranking.py --show   # 打印每条查询前 5 名
 python3 scripts/eval_ranking.py --zh     # 中文任务描述（不翻译直接查）
 ```
 
-语义检索：调用 LM Studio 的 OpenAI 兼容 `/embeddings`（默认 `text-embedding-nomic-embed-text-v1.5`，768 维），给 verified、pinned 以及年龄 ≥`embed_age_days`（默认 90）的隔离区包建向量。接口不可用时自动降级为纯关键词，并在结果里提示。
+语义检索：调用 OpenAI 兼容的 `/embeddings`，后端在 `config.json` 的 `embedding_backends` 里按顺序配置（默认只有 LM Studio 的 `text-embedding-nomic-embed-text-v1.5`，768 维）。给 verified、pinned 以及年龄 ≥`embed_age_days`（默认 90）的隔离区包建向量。
+
+- 查询时依次尝试各后端；全部失败则降级为纯关键词，并在结果里写明失败的后端与错误。
+- 建索引只用第一个后端，避免混用不同模型的向量空间；查询也只用与索引向量同模型的后端，否则视为语义不可用。
+- 加第二个后端（例如 Ollama）：在 `embedding_backends` 里追加 `{"name": "ollama", "base_url": "http://localhost:11434/v1", "model": "nomic-embed-text"}`，注意模型必须与索引向量一致，否则要先重建索引。
 
 中文查询（两层）：
 1. 词典扩展（默认）：`zh_en_terms.json`（约 100 条中文能力词 → 英文检索词）把命中的英文词追加到查询里，关键词与语义两部分都能用上。

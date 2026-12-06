@@ -68,7 +68,7 @@ class KbTest(unittest.TestCase):
         kb.rebuild_fts(self.conn)
         # 默认离线：语义检索不可用，测试不访问网络
         self._real_fetch_embeddings = kb.fetch_embeddings
-        kb.fetch_embeddings = lambda texts, cfg: (_ for _ in ()).throw(RuntimeError("offline"))
+        kb.fetch_embeddings = lambda texts, cfg, primary_only=False: (_ for _ in ()).throw(RuntimeError("offline"))
 
     def tearDown(self):
         kb.fetch_embeddings = self._real_fetch_embeddings
@@ -137,7 +137,7 @@ class KbTest(unittest.TestCase):
         kb.rebuild_fts(self.conn)
 
         # 假嵌入：查询与 pi-old-good 方向一致，其余正交
-        def fake(texts, cfg):
+        def fake(texts, cfg, primary_only=False):
             return [[1.0, 0.0] if "browser" in t or "Headless" in t else [0.0, 1.0] for t in texts]
 
         kb.fetch_embeddings = fake
@@ -162,7 +162,7 @@ class KbTest(unittest.TestCase):
             "UPDATE packages SET description='Headless Chrome driver for agents' WHERE name='pi-old-good'")
         self.conn.commit()
         kb.rebuild_fts(self.conn)
-        kb.fetch_embeddings = lambda texts, cfg: [[1.0, 0.0] if "Chrome" in t or "web page" in t else [0.0, 1.0] for t in texts]
+        kb.fetch_embeddings = lambda texts, cfg, primary_only=False: [[1.0, 0.0] if "Chrome" in t or "web page" in t else [0.0, 1.0] for t in texts]
         kb.sync_embeddings(self.conn, self.cfg)
         notes = []
         results = kb.search(self.conn, self.cfg, "我想让 agent 打开网页", 8, False, notes)
@@ -171,7 +171,7 @@ class KbTest(unittest.TestCase):
 
     def test_cjk_query_without_dictionary_hits_falls_back_to_semantics(self):
         kb.evaluate(self.conn, self.cfg)
-        kb.fetch_embeddings = lambda texts, cfg: [[1.0, 0.0] for _ in texts]
+        kb.fetch_embeddings = lambda texts, cfg, primary_only=False: [[1.0, 0.0] for _ in texts]
         kb.sync_embeddings(self.conn, self.cfg)
         notes = []
         kb.search(self.conn, self.cfg, "帮我搞定这件事", 8, False, notes)
@@ -207,17 +207,66 @@ class KbTest(unittest.TestCase):
         kb.evaluate(self.conn, self.cfg)
         calls = []
 
-        def fake(texts, cfg):
+        def fake(texts, cfg, primary_only=False):
             calls.append(len(texts))
             return [[0.1, 0.2, 0.3] for _ in texts]
 
         kb.fetch_embeddings = fake
         detail = kb.sync_embeddings(self.conn, self.cfg)
-        self.assertIn("embedded=1", detail)  # 只有 pi-old-good 是 verified
+        # verified 1 个 + 年龄达标的隔离区包（embed_age_days=90）4 个
+        self.assertIn("embedded=5", detail)
         self.assertEqual(kb.sync_embeddings(self.conn, self.cfg), "nothing to do")
         self.conn.execute("UPDATE packages SET description='changed' WHERE name='pi-old-good'")
         self.conn.commit()
         self.assertIn("embedded=1", kb.sync_embeddings(self.conn, self.cfg))
+
+    def test_embedding_backend_fallback(self):
+        kb.fetch_embeddings = self._real_fetch_embeddings
+        calls = []
+
+        def fake_post(backend, texts):
+            calls.append(backend["name"])
+            if backend["name"] == "primary":
+                raise RuntimeError("connection refused")
+            return [[0.1, 0.2] for _ in texts]
+
+        kb._post_embeddings = fake_post
+        cfg = {**self.cfg, "embedding_backends": [
+            {"name": "primary", "base_url": "http://a/v1", "model": "m1"},
+            {"name": "secondary", "base_url": "http://b/v1", "model": "m1"},
+        ]}
+        vectors = kb.fetch_embeddings(["x"], cfg)
+        self.assertEqual(len(vectors), 1)
+        self.assertEqual(calls, ["primary", "secondary"])
+        self.assertEqual(kb.LAST_EMBEDDING_BACKEND, "secondary")
+
+    def test_embedding_all_backends_fail(self):
+        kb.fetch_embeddings = self._real_fetch_embeddings
+
+        def fake_post(backend, texts):
+            raise RuntimeError("down")
+
+        kb._post_embeddings = fake_post
+        cfg = {**self.cfg, "embedding_backends": [
+            {"name": "primary", "base_url": "http://a/v1", "model": "m1"},
+        ]}
+        with self.assertRaises(RuntimeError) as ctx:
+            kb.fetch_embeddings(["x"], cfg)
+        self.assertIn("primary", str(ctx.exception))
+        self.assertIsNone(kb.LAST_EMBEDDING_BACKEND)
+
+    def test_search_requires_model_match(self):
+        kb.evaluate(self.conn, self.cfg)
+        kb.set_meta(self.conn, "embedding_model", "model-a")
+        kb.fetch_embeddings = lambda texts, cfg, primary_only=False: (_ for _ in ()).throw(
+            AssertionError("不应请求：模型不一致"))
+        cfg = {**self.cfg, "embedding_backends": [
+            {"name": "other", "base_url": "http://b/v1", "model": "model-b"},
+        ]}
+        notes = []
+        results = kb.search(self.conn, cfg, "old good", 8, False, notes)
+        self.assertTrue(any("模型" in n for n in notes), notes)
+        self.assertIn("pi-old-good", [r["name"] for r in results])
 
     def test_audit_records_transitions(self):
         kb.evaluate(self.conn, self.cfg)

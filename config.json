@@ -10,8 +10,6 @@
   "search_default_limit": 8,
   "max_unverified_results": 5,
   "downloads_max_per_run": 1500,
-  "embedding_base_url": "http://localhost:1234/v1",
-  "embedding_model": "text-embedding-nomic-embed-text-v1.5",
   "embedding_batch": 32,
   "semantic_weight": 0.6,
   "text_weight": 0.4,
@@ -30,5 +28,12 @@
     "max_tokens": 400,
     "timeout": 60,
     "max_queries": 3
-  }
+  },
+  "embedding_backends": [
+    {
+      "name": "lm-studio",
+      "base_url": "http://localhost:1234/v1",
+      "model": "text-embedding-nomic-embed-text-v1.5"
+    }
+  ]
 }
