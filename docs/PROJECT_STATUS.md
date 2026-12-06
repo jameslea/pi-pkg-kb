@@ -23,6 +23,7 @@ pi-pkg-kb/
 ├── tests/test_kb.py    离线测试（临时库 + 替换抓取函数）
 ├── README.md           用法与规则
 ├── WORKLIST.md         已知局限与后续工作
+├── scripts/            eval_ranking.py（排序基准）、setup.sh（第三方依赖准备）
 ├── docs/               项目记录（本文）、使用说明 USAGE.md、本地环境记录
 └── .gitignore
 ```
@@ -88,6 +89,7 @@ pi-pkg-kb/
 | 2026-12-06 | embedding 从 nomic 换成 EmbeddingGemma-300m | nomic 对中文几乎无效（纯向量 hit@3 0.03），gemma 中文 0.39、英文 0.54；实测 bge-m3 中文 0.31、英文 0.46，不优于 gemma |
 | 2026-12-06 | 修正排序基准的相关性判定 | 原先只按包名判定，描述命中不算，导致中文与英文分数被严重低估 |
 | 2026-12-06 | 词典默认只作用于关键词（`zh_dictionary_mode=fts`） | 把英文扩展词塞进向量查询会干扰多语模型；实测 `fts` 优于 `both` 与 `off` |
+| 2026-12-06 | 项目只维护代码：模型、索引库等第三方依赖一律用脚本/命令获取，不入库 | 仓库里放二进制或数据会让分发、评审和更新都变重；`scripts/setup.sh` 覆盖检查、embedding 后端与首次建库 |
 | 2026-12-06 | 空索引/过期时自动后台同步，并在结果里说明 | 新机器上搜索只会返回“没有符合条件的扩展”，用户会以为扩展坏了 |
 | 2026-12-06 | `kb.py` 路径相对扩展文件解析、Python 解释器回退 | 装到其他目录时工具会静默失败；没有 python3 的机器只抛原始 stderr |
 | 2026-12-06 | 新增 `doctor` 自检与 `bootstrap` 快速建库 | 普通用户缺一个“哪里坏了、怎么修”的入口；首次全量同步受下载量限流影响太久 |
@@ -138,3 +140,4 @@ python3 kb.py all                                  # 全流程同步
 | 2026-12-06 | 中文检索第二轮：换 EmbeddingGemma、修基准判定与 ASCII 词缺陷、词典模式可配 |
 | 2026-12-06 | 30 条扩展基准（`scripts/eval_queries.json`）、词典补词至 119 条、稀有词 IDF 加权与停用词降权 |
 | 2026-12-06 | 普通用户安装与首次体验：package.json、路径自解析、Python 回退、空索引自举、doctor、quick、status 可读化；USAGE 增加快速开始 |
+| 2026-12-06 | 新增 `scripts/setup.sh`；删除本机 bge-m3 GGUF；文档写明第三方依赖不入库 |

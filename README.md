@@ -15,6 +15,7 @@
 | `zh_en_terms.json` | 中文能力词 → 英文检索词（可直接编辑） |
 | `tests/test_kb.py` | 离线测试（临时库 + 替换抓取函数，不联网） |
 | `scripts/eval_ranking.py` | 排序基准与权重调优 |
+| `scripts/setup.sh` | 第三方依赖准备：环境检查、确保 embedding 后端、首次建库 |
 
 索引库默认在 `~/.pi/agent/pkg-kb/packages.sqlite`，日志在同目录 `sync.log`。
 
@@ -51,7 +52,9 @@ python3 scripts/eval_ranking.py --full --zh --show-weak
 
 语义检索：调用 OpenAI 兼容的 `/embeddings`，后端在 `config.json` 的 `embedding_backends` 里按顺序配置。默认用 LM Studio 的 `text-embedding-embeddinggemma-300m`（768 维，多语），并带上任务前缀（`embedding_doc_prefix` / `embedding_query_prefix`）。给 verified、pinned 以及年龄 ≥`embed_age_days`（默认 90）的隔离区包建向量。
 
-模型选择依据（638 篇文档、10 条中文 + 10 条英文查询的纯向量与全流程评测）：nomic 对中文几乎无效（hit@3 0.03）；EmbeddingGemma 中文 0.39、英文 0.54；bge-m3 中文 0.31、英文 0.46——gemma 全面不差于 bge-m3，所以用 gemma。
+模型选择依据（638 篇文档、10 条中文 + 10 条英文查询的纯向量与全流程评测）：nomic 对中文几乎无效（hit@3 0.03）；EmbeddingGemma 中文 0.39、英文 0.54；bge-m3 中文 0.31、英文 0.46——gemma 全面不差于 bge-m3，所以用 gemma（bge-m3 已删除，不随项目分发）。
+
+**项目只维护代码**：模型文件、索引库等第三方依赖都不在仓库里，用 `scripts/setup.sh` 或文档里的命令获取。
 
 - 查询时依次尝试各后端；全部失败则降级为纯关键词，并在结果里写明失败的后端与错误。
 - 建索引只用第一个后端，避免混用不同模型的向量空间；查询也只用与索引向量同模型的后端，否则视为语义不可用。

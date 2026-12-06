@@ -105,7 +105,9 @@
 - `/pkg-kb doctor` 环境自检（python / FTS5 / 索引 / 新鲜度 / 锁 / embedding / 中文词典），逐项给处理办法。
 - `/pkg-kb quick` 与 `kb.py bootstrap`：首次只抓可能转正的包，几分钟得到可用索引。
 - `/pkg-kb status` 输出改为多行可读摘要。
-- 遗留：**随仓库附带索引快照**（安装即用）未做；是否公开仓库或发 npm 未定。
+- 第三方依赖改为脚本获取：新增 `scripts/setup.sh`（check / embedding / llama-server / index / all），文档写明模型与索引都不入库。
+- 决策：**项目只维护代码**，不附带模型文件、索引快照或二进制；`bge-m3` GGUF 已从本机删除。
+- 遗留：是否公开仓库或发 npm 未定（发 npm 需去掉 `private` 并补 `files`/`repository`）。
 
 ## 已完成
 

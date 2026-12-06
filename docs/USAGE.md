@@ -16,19 +16,45 @@ pi-pkg-kb 是 Pi 的扩展知识库：它把 npm 上带 `pi-package` 关键字�
 
 ---
 
-## 1. 准备
+## 1. 准备：第三方依赖
 
-| 依赖 | 说明 |
-|---|---|
-| pi | 1.8.0 及以上 |
-| python3 | 3.10+（只用标准库；需要 SQLite 带 FTS5） |
-| LM Studio（可选） | 提供 `/v1/embeddings`，用于语义检索。不跑也能用，自动降级为纯关键词 |
+**本项目只维护代码**，不附带模型文件、索引库或任何二进制。所有第三方依赖都用命令获取：
 
-检查环境：
+| 依赖 | 是否必需 | 获取方式 |
+|---|---|---|
+| Python 3.10+（含 FTS5 的 SQLite） | 必需 | 系统包管理器 / pyenv / brew |
+| pi 1.8+ | 必需 | 已有 |
+| embedding 模型 | 可选 | LM Studio 加载、llama-server 跑 GGUF、或 Ollama；见下方命令 |
+| 索引数据 | 自动生成 | `scripts/setup.sh index` 或 `kb.py bootstrap` |
+
+一条命令检查并准备：
 
 ```bash
-python3 -c "import sqlite3;c=sqlite3.connect(':memory:');c.execute('create virtual table t using fts5(a)');print('FTS5 ok', sqlite3.sqlite_version)"
+scripts/setup.sh check        # 检查 python / FTS5 / 词典 / embedding / 索引
+scripts/setup.sh embedding    # 确保 embedding 后端可用（会尝试 lms load）
+scripts/setup.sh index        # 首次快速建库（几分钟）
+scripts/setup.sh all          # 以上全部
 ```
+
+embedding 模型的三种获取方式（任选其一，**不要把模型文件放进本仓库**）：
+
+```bash
+# 1) LM Studio（默认配置）
+lms get <huggingface 模型地址> --gguf -y     # 下载
+lms load text-embedding-embeddinggemma-300m   # 加载
+
+# 2) llama-server 跑 GGUF
+scripts/setup.sh llama-server /path/to/model.gguf 8081
+#   然后把 config.json 的 embedding_backends 指向 http://127.0.0.1:8081/v1
+
+# 3) Ollama
+ollama pull nomic-embed-text
+#   然后把 embedding_backends 指向 http://localhost:11434/v1
+```
+
+换模型后必须重建向量：`python3 kb.py embed`。
+
+> 备注：`bge-m3` 曾用于对比评测（中文/英文均不优于 EmbeddingGemma），已删除，不随项目分发。
 
 ## 2. 安装与启用
 
