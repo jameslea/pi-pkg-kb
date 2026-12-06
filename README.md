@@ -2,7 +2,7 @@
 
 让 agent 能按任务找到合适的 Pi 扩展（extension / skill / theme / prompt），并且只推荐、不安装。
 
-完整使用说明见 [docs/USAGE.md](docs/USAGE.md)（安装、工具与命令、CLI、配置项、排错）。项目记录见 [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md)。
+完整使用说明见 [docs/USAGE.md](docs/USAGE.md)（安装、工具与命令、CLI、配置项、排错）。项目记录见 [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md)。编程场景可用扩展与缺口盘点见 [docs/PROGRAMMING.md](docs/PROGRAMMING.md)。
 
 ## 组成
 

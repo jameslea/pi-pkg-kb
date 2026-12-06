@@ -108,6 +108,7 @@
 - 第三方依赖改为脚本获取：新增 `scripts/setup.sh`（check / embedding / llama-server / index / all），文档写明模型与索引都不入库。
 - 决策：**项目只维护代码**，不附带模型文件、索引快照或二进制；`bge-m3` GGUF 已从本机删除。
 - 遗留：是否公开仓库或发 npm 未定（发 npm 需去掉 `private` 并补 `files`/`repository`）。
+- 编程场景盘点已写入 `docs/PROGRAMMING.md`（可用扩展、缺口、Java 专题、pi-lens 详解）；索引变化后需复核。
 
 ## 已完成
 
