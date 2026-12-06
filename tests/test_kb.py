@@ -286,6 +286,61 @@ class KbTest(unittest.TestCase):
         idf = kb.token_idf(self.conn, ["take", "mermaid"])
         self.assertLess(idf["take"], idf["mermaid"])
 
+    def test_doctor_reports_all_green(self):
+        kb.evaluate(self.conn, self.cfg)
+        kb.set_meta(self.conn, "metadata_synced_at", kb.iso(kb.now()))
+        kb.set_meta(self.conn, "downloads_synced_at", kb.iso(kb.now()))
+        kb.set_meta(self.conn, "embedding_model", "m1")
+        kb._post_embeddings = lambda backend, texts: [[0.1, 0.2] for _ in texts]
+        cfg = {**self.cfg, "embedding_backends": [{"name": "fake", "base_url": "http://x/v1", "model": "m1"}]}
+        report = kb.doctor(self.conn, cfg)
+        names = {c["check"]: c["ok"] for c in report["checks"]}
+        self.assertTrue(names["python"])
+        self.assertTrue(names["sqlite-fts5"])
+        self.assertTrue(names["index"])
+        self.assertTrue(names["embedding"])
+        self.assertIn("全部通过", kb.format_doctor(report))
+
+    def test_doctor_flags_empty_index_and_dead_backend(self):
+        empty_dir = tempfile.mkdtemp()
+        os.environ["PI_PKG_KB_DIR"] = empty_dir
+        conn = kb.connect()
+        kb._post_embeddings = lambda backend, texts: (_ for _ in ()).throw(RuntimeError("connection refused"))
+        report = kb.doctor(conn, self.cfg)
+        by_name = {c["check"]: c for c in report["checks"]}
+        self.assertFalse(by_name["index"]["ok"])
+        self.assertIn("bootstrap", by_name["index"]["fix"])
+        self.assertFalse(by_name["embedding"]["ok"])
+        self.assertFalse(report["ok"])
+        conn.close()
+        os.environ["PI_PKG_KB_DIR"] = self.tmp.name
+        import shutil
+
+        shutil.rmtree(empty_dir, ignore_errors=True)
+
+    def test_quick_downloads_only_fetches_promotable(self):
+        self.conn.execute("UPDATE packages SET downloads_at=NULL")
+        self.conn.commit()
+        fetched = []
+
+        def bulk(names):
+            fetched.extend(names)
+            return {n: 42 for n in names}
+
+        kb.fetch_downloads_bulk = bulk
+        kb.fetch_downloads_single = lambda name: {name: 43}
+        detail = kb.sync_downloads(self.conn, self.cfg, quick=True)
+        # 只有年龄达标的包（pi-old-good 等 5 个 200 天包）和已 pin 的包会被抓
+        self.assertNotIn("pi-young", fetched)
+        self.assertIn("pi-old-good", fetched)
+        self.assertIn("quick" if False else "updated=", detail)
+
+    def test_search_notes_empty_index(self):
+        conn = kb.connect()
+        out = kb.format_results([], "browser", conn, False, ["索引为空：首次使用需要先建立索引"])
+        self.assertIn("索引为空", out)
+        conn.close()
+
     def test_audit_records_transitions(self):
         kb.evaluate(self.conn, self.cfg)
         rows = self.conn.execute("SELECT * FROM status_audit").fetchall()

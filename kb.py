@@ -401,18 +401,25 @@ def rebuild_fts(conn: sqlite3.Connection) -> None:
 # ---------- 同步：下载量 ----------
 
 def sync_downloads(conn: sqlite3.Connection, cfg: dict, workers: int = 1,
-                   limit: int | None = None, sleep: float = 0.2) -> str:
+                   limit: int | None = None, sleep: float = 0.2, quick: bool = False) -> str:
     ttl = cfg["downloads_ttl_days"]
     cutoff = iso(now() - dt.timedelta(days=ttl))
     # 优先：已 pin 的包，其次最老的包（只有老包才可能转正）
     rows = conn.execute(
         """
-        SELECT name FROM packages
+        SELECT name, published_at, created_at, pinned FROM packages
         WHERE downloads_at IS NULL OR downloads_at < ?
         ORDER BY pinned DESC, COALESCE(created_at, published_at) ASC
         """,
         (cutoff,),
     ).fetchall()
+    if quick:
+        # 首次快速建库：只抓可能转正的包（年龄达标或已 pin），几分钟内得到可用索引
+        min_age = cfg["min_age_days"]
+        rows = [
+            r for r in rows
+            if r["pinned"] or (age_days(r["created_at"] or r["published_at"]) or 0) >= min_age
+        ]
     todo = [r["name"] for r in rows]
     if limit:
         todo = todo[:limit]
@@ -1122,10 +1129,24 @@ def status(conn: sqlite3.Connection, cfg: dict) -> dict:
             "SELECT kind, started_at, finished_at, ok, detail FROM sync_runs ORDER BY id DESC LIMIT 6"
         )
     ]
+    lock_path = os.path.join(kb_dir(), "sync.lock")
+    running = False
+    if os.path.exists(lock_path):
+        try:
+            with open(lock_path, "w") as fh:
+                try:
+                    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(fh, fcntl.LOCK_UN)
+                except BlockingIOError:
+                    running = True
+        except OSError:
+            running = False
     return {
         "db": db_path(),
         "counts": counts,
         "total": sum(counts.values()),
+        "empty": sum(counts.values()) == 0,
+        "sync_running": running,
         "metadata_synced_at": meta_synced,
         "downloads_synced_at": dl_synced,
         "trust_synced_at": trust_synced,
@@ -1171,6 +1192,84 @@ def seed_installed_pins(conn: sqlite3.Connection) -> str:
         conn.execute("UPDATE packages SET pinned=1 WHERE name=?", (pkg,))
     conn.commit()
     return f"pinned from settings: {pinned}"
+
+
+# ---------- 环境自检 ----------
+
+def doctor(conn: sqlite3.Connection, cfg: dict) -> dict:
+    """一次性检查环境与索引状态，给普通用户可读的结论。"""
+    checks: list[dict] = []
+
+    def add(name: str, ok: bool, detail: str, fix: str = "") -> None:
+        checks.append({"check": name, "ok": ok, "detail": detail, "fix": fix})
+
+    py = sys.version_info
+    add("python", py >= (3, 10), f"{py.major}.{py.minor}.{py.micro}", "需要 Python 3.10+")
+    try:
+        probe = sqlite3.connect(":memory:")
+        probe.execute("CREATE VIRTUAL TABLE t USING fts5(a)")
+        probe.close()
+        add("sqlite-fts5", True, f"sqlite {sqlite3.sqlite_version}")
+    except sqlite3.Error as exc:
+        add("sqlite-fts5", False, str(exc), "需要带 FTS5 的 SQLite（换 Python 发行版或升级 SQLite）")
+
+    total = conn.execute("SELECT COUNT(*) c FROM packages").fetchone()["c"]
+    verified = conn.execute("SELECT COUNT(*) c FROM packages WHERE status='verified'").fetchone()["c"]
+    if total == 0:
+        add("index", False, "索引为空", "运行 `python3 kb.py bootstrap`（几分钟）或 `python3 kb.py all`（完整）")
+    else:
+        add("index", True, f"{total} 个包，verified {verified}")
+
+    st = status(conn, cfg)
+    add("freshness", not st["stale"], "全部新鲜" if not st["stale"] else "待刷新: " + ", ".join(st["stale"]),
+        "运行 `python3 kb.py all` 或在 pi 里 /pkg-kb sync")
+    add("sync-lock", not st["sync_running"], "同步进行中" if st["sync_running"] else "空闲",
+        "等待当前同步结束；若无进程却一直显示进行中，删除 ~/.pi/agent/pkg-kb/sync.lock")
+
+    stored_model = get_meta(conn, "embedding_model")
+    backends = embedding_backends(cfg)
+    if not backends:
+        add("embedding", False, "未配置 embedding_backends", "在 config.json 里配置 embedding_backends")
+    else:
+        usable = [b for b in backends if not stored_model or b["model"] == stored_model]
+        if stored_model and not usable:
+            add("embedding", False, f"没有与索引向量模型（{stored_model}）一致的后端",
+                "在 config.json 里把 embedding_backends 的 model 改成 " + stored_model + "，或重跑 `python3 kb.py embed`")
+        else:
+            ok_backend = None
+            errors = []
+            for backend in usable:
+                try:
+                    _post_embeddings(backend, ["ping"])
+                    ok_backend = backend
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f"{backend.get('name') or backend['base_url']}: {exc}")
+            if ok_backend:
+                add("embedding", True, f"{ok_backend.get('name')} / {ok_backend['model']} 可用")
+            else:
+                add("embedding", False, "；".join(errors) or "全部后端不可用",
+                    "语义检索会自动降级为纯关键词；启动 LM Studio 并加载 embedding 模型可恢复")
+
+    terms_path = cfg.get("zh_terms_file") or "zh_en_terms.json"
+    if not os.path.isabs(terms_path):
+        terms_path = os.path.join(script_dir(), terms_path)
+    if os.path.exists(terms_path):
+        add("zh-terms", True, f"{len(zh_en_terms(cfg))} 条中文能力词")
+    else:
+        add("zh-terms", False, f"缺少 {terms_path}", "中文查询将只走语义匹配，效果变差")
+
+    return {"ok": all(c["ok"] for c in checks), "checks": checks}
+
+
+def format_doctor(report: dict) -> str:
+    lines = ["环境自检：" + ("全部通过" if report["ok"] else "有问题")]
+    for c in report["checks"]:
+        mark = "✓" if c["ok"] else "✗"
+        lines.append(f"  {mark} {c['check']}: {c['detail']}")
+        if not c["ok"] and c["fix"]:
+            lines.append(f"      处理: {c['fix']}")
+    return "\n".join(lines)
 
 
 # ---------- 导入探测缓存 ----------
@@ -1235,8 +1334,12 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("trust")
     p.add_argument("--limit", type=int)
     sub.add_parser("evaluate")
-    sub.add_parser("all")
+    p = sub.add_parser("all")
+    p.add_argument("--quick", action="store_true", help="只抓可能转正的包，适合首次建库")
+    sub.add_parser("bootstrap")
     sub.add_parser("pin-installed")
+    p = sub.add_parser("doctor")
+    p.add_argument("--json", action="store_true")
     sub.add_parser("status")
     p = sub.add_parser("embed")
     p.add_argument("--limit", type=int)
@@ -1261,6 +1364,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "search":
             limit = args.limit or cfg["search_default_limit"]
             notes: list[str] = []
+            if conn.execute("SELECT COUNT(*) c FROM packages").fetchone()["c"] == 0:
+                notes.append("索引为空：首次使用需要先建立索引，运行 `python3 kb.py bootstrap`（几分钟）或在 pi 里执行 /pkg-kb quick")
             results = search(conn, cfg, args.query, limit, args.include_unverified, notes)
             if args.json:
                 print(json.dumps({
@@ -1285,6 +1390,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "import-probe":
             print(import_probe(conn, args.search_json, args.downloads_json))
             return 0
+        if args.cmd == "doctor":
+            report = doctor(conn, cfg)
+            print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else format_doctor(report))
+            return 0 if report["ok"] else 1
         if args.cmd == "pin-installed":
             print(seed_installed_pins(conn))
             print(evaluate(conn, cfg))
@@ -1299,7 +1408,14 @@ def main(argv: list[str] | None = None) -> int:
             except BlockingIOError:
                 log("已有同步在运行，跳过")
                 return 0
-            if args.cmd == "metadata":
+            if args.cmd == "bootstrap" or (args.cmd == "all" and args.quick):
+                print(seed_installed_pins(conn))
+                ok = run_sync(conn, "metadata", lambda: sync_metadata(conn))
+                ok = run_sync(conn, "downloads", lambda: sync_downloads(conn, cfg, 1, None, 0.2, True)) and ok
+                ok = run_sync(conn, "trust", lambda: sync_trust(conn, cfg)) and ok
+                ok = run_sync(conn, "evaluate", lambda: evaluate(conn, cfg)) and ok
+                ok = run_sync(conn, "embed", lambda: sync_embeddings(conn, cfg)) and ok
+            elif args.cmd == "metadata":
                 ok = run_sync(conn, "metadata", lambda: sync_metadata(conn))
             elif args.cmd == "downloads":
                 ok = run_sync(
@@ -1319,7 +1435,7 @@ def main(argv: list[str] | None = None) -> int:
                 ok = run_sync(
                     conn,
                     "downloads",
-                    lambda: sync_downloads(conn, cfg, 1, cfg.get("downloads_max_per_run")),
+                    lambda: sync_downloads(conn, cfg, 1, cfg.get("downloads_max_per_run"), 0.2, args.quick),
                 ) and ok
                 ok = run_sync(conn, "trust", lambda: sync_trust(conn, cfg)) and ok
                 ok = run_sync(conn, "evaluate", lambda: evaluate(conn, cfg)) and ok

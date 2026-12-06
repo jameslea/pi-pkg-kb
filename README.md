@@ -8,7 +8,8 @@
 
 | 文件 | 作用 |
 |---|---|
-| `index.ts` | pi 扩展：注册工具 `search_pi_packages`、命令 `/pkg-kb`、启动时惰性刷新 |
+| `index.ts` | pi 扩展：工具 `search_pi_packages`、命令 `/pkg-kb`（status/doctor/sync/quick/pin）、启动时惰性刷新与空索引自举 |
+| `package.json` | pi 包清单（`pi.extensions`），支持 `pi install git:...` |
 | `kb.py` | 同步、评估、检索的命令行（仅用 Python 标准库 + SQLite FTS5） |
 | `config.json` | 门槛、刷新周期、检索权重、embedding 与改写配置 |
 | `zh_en_terms.json` | 中文能力词 → 英文检索词（可直接编辑） |
@@ -71,6 +72,8 @@ python3 scripts/eval_ranking.py --full --zh --show-weak
 ## 命令
 
 ```bash
+python3 kb.py doctor                     # 环境自检：python / FTS5 / 索引 / 新鲜度 / 锁 / embedding / 中文词典
+python3 kb.py bootstrap                  # 首次快速建库（几分钟）
 python3 kb.py status                     # JSON 状态：数量、新鲜度、最近同步记录
 python3 kb.py search --query "browser automation"
 python3 kb.py search --query "..." --include-unverified --json
@@ -83,6 +86,8 @@ python3 kb.py pin <name> | unpin <name>
 
 ```
 /pkg-kb status
+/pkg-kb doctor
+/pkg-kb quick
 /pkg-kb sync
 /pkg-kb pin <name>
 ```

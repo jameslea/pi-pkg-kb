@@ -1,0 +1,14 @@
+{
+  "name": "pi-pkg-kb",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pi 扩展知识库：同步 npm 上的 pi-package，按门槛分为 verified / quarantined，提供关键词+语义检索的 search_pi_packages 工具（只推荐，不安装）",
+  "keywords": ["pi-package", "pi-extension", "pi-coding-agent", "package-search"],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "pi": {
+    "extensions": ["./index.ts"]
+  }
+}

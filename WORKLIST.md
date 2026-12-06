@@ -86,10 +86,10 @@
 
 ## P2 工程化
 
-### 7. 打包成 pi package 便于分发
-- 问题：现在是本地扩展目录，换机器要手工复制。
-- 方案：加 `package.json`（含 `pi.extensions` 字段），支持 `pi install <git 路径>`；README 补安装与迁移步骤（含索引库位置）。
-- 验收：在干净环境里 `pi install` 后工具和命令可用。
+### 7. 打包成 pi package 便于分发（2026-12-06 已处理）
+- 已加 `package.json`（`pi.extensions: ["./index.ts"]`、`private: true`、版本 0.1.0），可用 `pi install git:github.com/jameslea/pi-pkg-kb`。
+- `index.ts` 改为相对扩展文件解析 `kb.py`（`import.meta.url`），保留 `PI_PKG_KB_SCRIPT` 覆盖；Python 解释器按 `PI_PKG_KB_PYTHON` → `python3` → `python` 回退，缺失时给出可读报错。
+- 遗留：未在干净机器上实测 `pi install git:`；若要发 npm 需去掉 `private` 并补 `files`/`repository` 字段。
 
 ### 8. 定时同步（可选）
 - 问题：目前只在 pi 启动时惰性刷新；长期不开 pi 就不会更新。
@@ -97,8 +97,15 @@
 - 验收：定时任务存在且日志可查。
 
 ### 9. 测试与文档维护
-- 现状：15 个离线测试，覆盖门槛、pin、检索排序、语义与降级、同步去重与增量。
+- 现状：26 个离线测试，覆盖门槛、pin、检索排序、IDF 与停用词、语义与降级、多后端回退、中文词典、doctor、quick 过滤、同步去重与增量。
 - 待补：中文改写（若实现 1b）、仿冒检测（5）、复审报表（4）的测试；README 与 WORKLIST 保持同步。
+
+### 10. 普通用户安装与首次体验（2026-12-06 已处理）
+- 空索引自举：索引为空或过期时，pi 启动与 `search_pi_packages` 都会在后台同步，并在结果开头说明；`kb.py search` 空索引时给出明确提示。
+- `/pkg-kb doctor` 环境自检（python / FTS5 / 索引 / 新鲜度 / 锁 / embedding / 中文词典），逐项给处理办法。
+- `/pkg-kb quick` 与 `kb.py bootstrap`：首次只抓可能转正的包，几分钟得到可用索引。
+- `/pkg-kb status` 输出改为多行可读摘要。
+- 遗留：**随仓库附带索引快照**（安装即用）未做；是否公开仓库或发 npm 未定。
 
 ## 已完成
 
@@ -110,3 +117,4 @@
 - 2026-12-06 embedding 多后端回退与模型一致性校验（WORKLIST 第 3 项）。P0 全部完成。
 - 2026-12-06 中文检索第二轮：修正基准判定、换 EmbeddingGemma、修 ASCII 词关键词缺陷、词典模式可配；中文 hit@3 0.69 / hit@5 0.75。
 - 2026-12-06 第三轮：30 条扩展基准、词典补词、稀有词 IDF 加权、停用词降权；中文 30 条 hit@3 0.658 / hit@5 0.735 / MRR 0.933，已略优于英文。
+- 2026-12-06 普通用户安装与首次体验优化：package.json 清单、脚本路径自解析、Python 回退、空索引自举、doctor、quick（WORKLIST 第 7、10 项）。

@@ -1,27 +1,94 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, openSync } from "node:fs";
+import { existsSync, mkdirSync, openSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
-const EXT_DIR = join(homedir(), ".pi", "agent", "extensions", "pi-pkg-kb");
-const SCRIPT = process.env.PI_PKG_KB_SCRIPT ?? join(EXT_DIR, "kb.py");
 const KB_DIR = process.env.PI_PKG_KB_DIR ?? join(homedir(), ".pi", "agent", "pkg-kb");
 const LOG = join(KB_DIR, "sync.log");
 
-function run(pi: ExtensionAPI, args: string[], timeout = 30000) {
-	return pi.exec("python3", [SCRIPT, ...args], { timeout });
+/** 优先环境变量；其次相对扩展文件解析（支持 pi install 到任意目录）；最后退回默认全局目录。 */
+function resolveScript(): string {
+	if (process.env.PI_PKG_KB_SCRIPT) return process.env.PI_PKG_KB_SCRIPT;
+	try {
+		const candidate = join(dirname(fileURLToPath(import.meta.url)), "kb.py");
+		if (existsSync(candidate)) return candidate;
+	} catch {
+		// import.meta.url 不可用时走默认路径
+	}
+	return join(homedir(), ".pi", "agent", "extensions", "pi-pkg-kb", "kb.py");
 }
 
-function startBackgroundSync() {
-	mkdirSync(KB_DIR, { recursive: true });
-	const out = openSync(LOG, "a");
-	const child = spawn("python3", [SCRIPT, "all"], { detached: true, stdio: ["ignore", out, out] });
-	child.unref();
+const SCRIPT = resolveScript();
+
+function pythonCandidates(): string[] {
+	const list = [process.env.PI_PKG_KB_PYTHON, "python3", "python"].filter(Boolean) as string[];
+	return [...new Set(list)];
 }
+
+type ExecResult = { stdout: string; stderr: string; code: number };
+
+type KbState = { total: number; verified: number; stale: string[]; embeddings: number };
 
 export default function (pi: ExtensionAPI) {
+	let state: KbState | null = null;
+	let backgroundStarted = false;
+
+	async function exec(args: string[], opts: { signal?: AbortSignal; timeout?: number } = {}): Promise<ExecResult> {
+		const tried: string[] = [];
+		for (const py of pythonCandidates()) {
+			try {
+				const result = await pi.exec(py, [SCRIPT, ...args], opts);
+				const missing = result.code === 127 || /not found|No such file|无法执行/i.test(result.stderr || "");
+				if (missing) {
+					tried.push(py);
+					continue;
+				}
+				return result;
+			} catch {
+				tried.push(py);
+			}
+		}
+		return {
+			stdout: "",
+			stderr: `未找到可用的 Python（试过 ${tried.join(", ") || "python3"}）。请安装 Python 3.10+，或用环境变量 PI_PKG_KB_PYTHON 指定解释器路径。`,
+			code: 1,
+		};
+	}
+
+	function startBackgroundSync(kind: "all" | "bootstrap" = "all") {
+		if (backgroundStarted) return;
+		backgroundStarted = true;
+		try {
+			mkdirSync(KB_DIR, { recursive: true });
+			const out = openSync(LOG, "a");
+			const [py] = pythonCandidates();
+			const child = spawn(py, [SCRIPT, kind], { detached: true, stdio: ["ignore", out, out] });
+			child.unref();
+		} catch {
+			backgroundStarted = false;
+		}
+	}
+
+	async function refreshState(): Promise<KbState | null> {
+		const result = await exec(["status"], { timeout: 20000 });
+		if (result.code !== 0) return null;
+		try {
+			const s = JSON.parse(result.stdout);
+			state = {
+				total: s.total ?? 0,
+				verified: s.counts?.verified ?? 0,
+				stale: s.stale ?? [],
+				embeddings: s.embeddings ?? 0,
+			};
+			return state;
+		} catch {
+			return null;
+		}
+	}
+
 	pi.registerTool({
 		name: "search_pi_packages",
 		label: "Search Pi Packages",
@@ -44,62 +111,83 @@ export default function (pi: ExtensionAPI) {
 			),
 		}),
 		async execute(_toolCallId, params, signal) {
+			const current = state ?? (await refreshState());
+			const prefix: string[] = [];
+			if (current && current.total === 0) {
+				startBackgroundSync("bootstrap");
+				prefix.push("索引为空：已在后台开始首次建库（几分钟），请稍后重试。");
+			} else if (current && current.stale.length > 0) {
+				startBackgroundSync("all");
+				prefix.push(`索引待刷新（${current.stale.join(", ")}），已在后台同步。`);
+			}
 			const args = ["search", "--query", params.query];
 			if (params.limit) args.push("--limit", String(params.limit));
 			if (params.include_unverified) args.push("--include-unverified");
-			const result = await pi.exec("python3", [SCRIPT, ...args], { signal, timeout: 30000 });
-			const text = result.code === 0 ? result.stdout : `知识库查询失败:\n${result.stderr || result.stdout}`;
+			const result = await exec(args, { signal, timeout: 30000 });
+			let text = result.code === 0 ? result.stdout : `知识库查询失败：\n${(result.stderr || result.stdout).trim()}`;
+			if (prefix.length) text = `${prefix.join("\n")}\n\n${text}`;
 			return { content: [{ type: "text", text }], details: { query: params.query } };
 		},
 	});
 
 	pi.registerCommand("pkg-kb", {
-		description: "扩展知识库：status | sync | pin <name> | unpin <name>",
+		description: "扩展知识库：status | doctor | sync | quick | pin <name> | unpin <name>",
 		handler: async (args, ctx) => {
 			const [sub, name] = (args ?? "").trim().split(/\s+/, 2);
 			if (!sub || sub === "status") {
-				const result = await run(pi, ["status"]);
+				const result = await exec(["status"]);
 				if (result.code !== 0) {
-					ctx.ui.notify(`知识库状态读取失败: ${result.stderr}`, "error");
+					ctx.ui.notify(`知识库状态读取失败：${result.stderr.trim()}`, "error");
 					return;
 				}
 				try {
 					const s = JSON.parse(result.stdout);
-					const stale = s.stale?.length ? `，待刷新: ${s.stale.join(", ")}` : "";
-					ctx.ui.notify(
-						`知识库 ${s.total} 条（verified ${s.counts?.verified ?? 0}），元数据 ${s.metadata_synced_at ?? "未知"}${stale}`,
-						"info",
-					);
+					const lines = [
+						`知识库：${s.total} 个包，verified ${s.counts?.verified ?? 0}，向量 ${s.embeddings ?? 0}`,
+						`元数据 ${s.metadata_synced_at ?? "未知"}；下载量 ${s.downloads_synced_at ?? "未知"}；信任信号 ${s.trust_synced_at ?? "未知"}`,
+					];
+					if (s.empty) lines.push("索引为空：运行 /pkg-kb quick 首次建库（几分钟）");
+					else if (s.stale?.length) lines.push(`待刷新：${s.stale.join(", ")}，运行 /pkg-kb sync`);
+					else lines.push("数据新鲜，无需操作");
+					if (s.sync_running) lines.push("后台同步进行中");
+					ctx.ui.notify(lines.join("\n"), s.empty || s.stale?.length ? "warning" : "info");
 				} catch {
 					ctx.ui.notify(result.stdout.slice(0, 400), "info");
 				}
 				return;
 			}
-			if (sub === "sync") {
-				startBackgroundSync();
-				ctx.ui.notify(`已在后台开始同步，日志: ${LOG}`, "info");
+			if (sub === "doctor") {
+				const result = await exec(["doctor"]);
+				ctx.ui.notify((result.stdout || result.stderr).trim(), result.code === 0 ? "info" : "warning");
+				return;
+			}
+			if (sub === "sync" || sub === "quick") {
+				startBackgroundSync(sub === "quick" ? "bootstrap" : "all");
+				ctx.ui.notify(
+					`已在后台开始${sub === "quick" ? "快速建库" : "完整同步"}，日志：${LOG}`,
+					"info",
+				);
 				return;
 			}
 			if ((sub === "pin" || sub === "unpin") && name) {
-				const result = await run(pi, [sub, name]);
+				const result = await exec([sub, name]);
 				ctx.ui.notify(result.stdout.trim() || result.stderr.trim(), result.code === 0 ? "info" : "error");
 				return;
 			}
-			ctx.ui.notify("用法: /pkg-kb status | sync | pin <name> | unpin <name>", "warning");
+			ctx.ui.notify("用法：/pkg-kb status | doctor | sync | quick | pin <name> | unpin <name>", "warning");
 		},
 	});
 
 	pi.on("session_start", async (event, ctx) => {
 		if (event.reason !== "startup" && event.reason !== "reload") return;
-		try {
-			const result = await run(pi, ["status"], 15000);
-			if (result.code !== 0) return;
-			const s = JSON.parse(result.stdout);
-			if (!s.stale?.length) return;
-			startBackgroundSync();
-			if (ctx.hasUI) ctx.ui.notify(`扩展知识库待刷新（${s.stale.join(", ")}），已在后台同步`, "info");
-		} catch {
-			// 启动时静默失败，不影响会话
+		const current = await refreshState();
+		if (!current) return; // 环境有问题时静默，交给 /pkg-kb doctor 诊断
+		if (current.total === 0) {
+			startBackgroundSync("bootstrap");
+			if (ctx.hasUI) ctx.ui.notify("扩展知识库为空，已在后台首次建库（几分钟）", "info");
+		} else if (current.stale.length > 0) {
+			startBackgroundSync("all");
+			if (ctx.hasUI) ctx.ui.notify(`扩展知识库待刷新（${current.stale.join(", ")}），已在后台同步`, "info");
 		}
 	});
 }

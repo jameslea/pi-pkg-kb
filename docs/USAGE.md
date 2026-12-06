@@ -6,6 +6,16 @@ pi-pkg-kb 是 Pi 的扩展知识库：它把 npm 上带 `pi-package` 关键字�
 
 ---
 
+## 0. 快速开始（3 步）
+
+1. 确认扩展目录在 `~/.pi/agent/extensions/pi-pkg-kb`（pi 会自动发现），启动 pi。
+2. 第一次使用：在 pi 里执行 `/pkg-kb quick`（几分钟建出可用索引），或命令行 `python3 kb.py bootstrap`。
+3. 直接问需求即可，例如「找找能让 agent 记住上次会话的扩展」。agent 会调用 `search_pi_packages`。
+
+出问题就先跑 `/pkg-kb doctor`，它会逐项检查并给出处理办法。
+
+---
+
 ## 1. 准备
 
 | 依赖 | 说明 |
@@ -38,16 +48,19 @@ python3 -c "import sqlite3;c=sqlite3.connect(':memory:');c.execute('create virtu
 pi install git:github.com/jameslea/pi-pkg-kb      # 私有仓库需要 SSH 或 gh 认证
 ```
 
-装到别处时，`index.ts` 默认按 `~/.pi/agent/extensions/pi-pkg-kb/kb.py` 找脚本，需要用环境变量指过去：
+仓库带 `package.json`（含 `pi.extensions` 清单），脚本路径会相对扩展文件自动解析，一般不需要额外配置。需要覆盖时用环境变量：
 
 ```bash
-export PI_PKG_KB_SCRIPT=/path/to/pi-pkg-kb/kb.py
+export PI_PKG_KB_SCRIPT=/path/to/pi-pkg-kb/kb.py   # kb.py 路径
+export PI_PKG_KB_PYTHON=/usr/local/bin/python3.12  # Python 解释器
+export PI_PKG_KB_DIR=/path/to/index                 # 索引库目录
 ```
 
-索引库默认在 `~/.pi/agent/pkg-kb/`（不在仓库里），新机器上第一次要跑一次同步：
+索引库默认在 `~/.pi/agent/pkg-kb/`（不在仓库里），新机器上第一次要建索引：
 
 ```bash
-python3 /path/to/pi-pkg-kb/kb.py all
+python3 /path/to/pi-pkg-kb/kb.py bootstrap   # 快速：几分钟，只抓可能转正的包
+python3 /path/to/pi-pkg-kb/kb.py all         # 完整：补齐全部下载量与信任信号
 ```
 
 ## 3. 在 pi 里使用
@@ -95,11 +108,15 @@ python3 /path/to/pi-pkg-kb/kb.py all
 ### 命令 `/pkg-kb`
 
 ```
-/pkg-kb status          # 数量、新鲜度、待刷新项
-/pkg-kb sync            # 后台跑一次全流程同步
+/pkg-kb status          # 数量、各数据时间、是否待刷新、是否在同步
+/pkg-kb doctor          # 环境自检：python / FTS5 / 索引 / 新鲜度 / 锁 / embedding / 中文词典
+/pkg-kb quick           # 后台快速建库（首次用，几分钟）
+/pkg-kb sync            # 后台完整同步
 /pkg-kb pin <包名>      # 固定某个包：即使没过门槛也保持可见
 /pkg-kb unpin <包名>
 ```
+
+索引为空或过期时，pi 启动会自动在后台同步；`search_pi_packages` 也会在结果开头说明「索引为空/待刷新，已在后台同步」。
 
 `pin` 适合你已经审查过、信任但没达到门槛的包。`kb.py all` 还会自动把 `~/.pi/agent/settings.json` 里已安装的包标成 pinned。
 
@@ -113,6 +130,9 @@ python3 kb.py search --query "browser automation"     # 检索
 python3 kb.py search --query "记忆" --limit 3          # 中文也可以
 python3 kb.py search --query "..." --include-unverified --json
 python3 kb.py all                                     # 全流程：pin → 元数据 → 下载量 → 信任信号 → 评估 → 嵌入
+python3 kb.py all --quick                             # 同上，但下载量只抓可能转正的包
+python3 kb.py bootstrap                               # 首次快速建库（等价于 all --quick）
+python3 kb.py doctor                                  # 环境自检（--json 输出结构化结果）
 python3 kb.py metadata                                # 只同步包元数据
 python3 kb.py downloads --workers 1 --sleep 0.25      # 只同步下载量（限流时调小）
 python3 kb.py trust --limit 200                       # 只补信任信号
@@ -190,7 +210,7 @@ python3 kb.py pin <包名> / unpin <包名> / pin-installed
 | `~/.pi/agent/pkg-kb/*.log` | 同步日志 |
 | `docs/LOCAL_ENV.md` | 本机环境记录（已被 git 忽略，不推送） |
 
-环境变量：`PI_PKG_KB_DIR`（索引目录）、`PI_PKG_KB_CONFIG`（配置文件）、`PI_PKG_KB_SCRIPT`（`kb.py` 路径）。
+环境变量：`PI_PKG_KB_DIR`（索引目录）、`PI_PKG_KB_CONFIG`（配置文件）、`PI_PKG_KB_SCRIPT`（`kb.py` 路径）、`PI_PKG_KB_PYTHON`（解释器）。
 
 ## 7. 同步机制
 
@@ -222,6 +242,8 @@ python3 scripts/eval_ranking.py --show             # 打印每条查询前 5 名
 | 现象 | 处理 |
 |---|---|
 | 扩展没加载 | 看启动报错；`pi -ne` 可临时禁用全部扩展；修好后 `/reload` |
+| 工具报「未找到可用的 Python」 | 安装 Python 3.10+，或用 `PI_PKG_KB_PYTHON` 指定解释器；`/pkg-kb doctor` 会确认 |
+| 新机器搜不到任何包 | 索引为空：运行 `/pkg-kb quick` 或 `python3 kb.py bootstrap` |
 | 结果里写“语义检索不可用” | LM Studio 没跑或没加载 embedding 模型；会自动退化为纯关键词，也可检查 `embedding_backends` |
 | 换了 embedding 模型后语义结果乱 | 跑 `python3 kb.py embed` 重建向量 |
 | 中文查询不准 | 看 `注意:` 行；补 `zh_en_terms.json`；或打开 `rewrite.enabled` |
