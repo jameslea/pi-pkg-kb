@@ -268,6 +268,24 @@ class KbTest(unittest.TestCase):
         self.assertTrue(any("模型" in n for n in notes), notes)
         self.assertIn("pi-old-good", [r["name"] for r in results])
 
+    def test_idf_prefers_rare_term_over_stopword(self):
+        kb.evaluate(self.conn, self.cfg)
+        self.conn.execute(
+            "UPDATE packages SET description='Generic tool that can take many things' WHERE name='pi-low-dl'")
+        self.conn.execute(
+            "UPDATE packages SET description='Takes mermaid screenshots of pages' WHERE name='pi-old-good'")
+        self.conn.execute("UPDATE packages SET status='verified', downloads_month=900 WHERE name='pi-low-dl'")
+        self.conn.commit()
+        kb.rebuild_fts(self.conn)
+        kb.fetch_embeddings = lambda texts, cfg, primary_only=False: [[1.0, 0.0] for _ in texts]
+        kb.sync_embeddings(self.conn, self.cfg)
+        names = [r["name"] for r in kb.search(self.conn, self.cfg, "take mermaid screenshots", 5, False)]
+        self.assertEqual(names[0], "pi-old-good", names)
+
+    def test_stopwords_are_downweighted(self):
+        idf = kb.token_idf(self.conn, ["take", "mermaid"])
+        self.assertLess(idf["take"], idf["mermaid"])
+
     def test_audit_records_transitions(self):
         kb.evaluate(self.conn, self.cfg)
         rows = self.conn.execute("SELECT * FROM status_audit").fetchall()

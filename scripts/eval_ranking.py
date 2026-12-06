@@ -103,6 +103,8 @@ def main() -> int:
     parser.add_argument("--show", action="store_true", help="打印每条查询的前 5 名")
     parser.add_argument("--grid", action="store_true", help="网格搜索 download_prior × pi_specific 权重")
     parser.add_argument("--zh", action="store_true", help="评估中文任务描述（不翻译直接查）")
+    parser.add_argument("--full", action="store_true", help="使用 scripts/eval_queries.json 的 30 条扩展集")
+    parser.add_argument("--show-weak", action="store_true", help="只列出 top3 命中不足一半的查询")
     parser.add_argument("--json", action="store_true", help="输出 JSON")
     args = parser.parse_args()
 
@@ -135,12 +137,21 @@ def main() -> int:
                 for r in rows:
                     print(f"{r['variant']:<20} {r['hit@3']:>7} {r['hit@5']:>7} {r['mrr']:>7}")
             return 0
-        metrics = evaluate(conn, cfg, show=args.show, queries=ZH_QUERIES if args.zh else None)
+        queries = None
+        if args.full:
+            data = json.load(open(os.path.join(HERE, "eval_queries.json"), encoding="utf-8"))
+            key = "zh" if args.zh else "en"
+            queries = [(item["q"], item["e"]) for item in data[key]]
+        elif args.zh:
+            queries = ZH_QUERIES
+        metrics = evaluate(conn, cfg, show=args.show, queries=queries)
         if args.json:
             print(json.dumps(metrics, ensure_ascii=False, indent=2))
         else:
             print(f"hit@3={metrics['hit@3']} hit@5={metrics['hit@5']} mrr={metrics['mrr']}")
             for q in metrics["per_query"]:
+                if args.show_weak and q["hit3"] * 2 >= q["expected"]:
+                    continue
                 print(f"  {q['hit3']}/{q['expected']} first_rank={q['first_rank'] or '-'}  {q['query']}")
         return 0
     finally:

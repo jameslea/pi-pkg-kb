@@ -51,6 +51,7 @@ DEFAULT_CONFIG = {
     "semantic_weight": 0.6,
     "text_weight": 0.4,
     "download_prior": 0.15,
+    "idf_lexical_weight": 0.6,
     "pi_specific_boost": 1.3,
     "generic_penalty": 0.6,
     "embed_statuses": ["verified"],
@@ -721,6 +722,36 @@ def sync_embeddings(conn: sqlite3.Connection, cfg: dict, limit: int | None = Non
 TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
 
 
+# 英文查询里常见的动词/虚词：文档频率低但没有检索意义，IDF 反而高，必须降权
+STOPWORDS = {
+    "a", "an", "the", "of", "for", "to", "and", "or", "in", "on", "with", "is", "are", "be", "do", "does",
+    "my", "me", "i", "we", "you", "it", "that", "this", "take", "takes", "make", "made", "get", "use",
+    "using", "run", "running", "before", "after", "ask", "asking", "let", "so", "can", "could", "would",
+    "should", "will", "from", "into", "by", "at", "as", "if", "then", "than", "very", "just", "also",
+    "about", "need", "needs", "want", "wants", "help", "helps", "please", "how", "what", "when", "where",
+    "which", "who", "all", "any", "some", "more", "most", "other", "such", "own", "same", "too",
+}
+STOPWORD_WEIGHT = 0.25
+
+
+def token_idf(conn: sqlite3.Connection, tokens: list[str]) -> dict[str, float]:
+    """每个查询词的逆文档频率：稀有词（screenshot、mermaid）权重高，泛词（web、tool）权重低。"""
+    total = conn.execute("SELECT COUNT(*) c FROM package_fts").fetchone()["c"] or 1
+    idf: dict[str, float] = {}
+    for token in tokens:
+        try:
+            df = conn.execute(
+                "SELECT COUNT(*) c FROM package_fts WHERE package_fts MATCH ?", (f'"{token}"*',)
+            ).fetchone()["c"]
+        except sqlite3.Error:
+            df = total
+        weight = math.log((total + 1) / (df + 1)) + 0.1
+        if token in STOPWORDS:
+            weight *= STOPWORD_WEIGHT
+        idf[token] = weight
+    return idf
+
+
 def fts_query(text: str) -> str | None:
     tokens = [t.lower() for t in TOKEN_RE.findall(text) if len(t) > 1]
     if not tokens:
@@ -888,9 +919,9 @@ def search(conn: sqlite3.Connection, cfg: dict, query: str, limit: int,
             log(f"FTS 查询失败: {exc}")
             return []
 
-    text_rows += fts_pool(" AND p.status='verified'", 150)
+    text_rows += fts_pool(" AND p.status='verified'", 400)
     if include_unverified:
-        text_rows += fts_pool(" AND p.status!='verified'", 100)
+        text_rows += fts_pool(" AND p.status!='verified'", 150)
     if len(text_rows) < 5:
         like = f"%{fts_text.strip()}%"
         extra = conn.execute(
@@ -904,20 +935,31 @@ def search(conn: sqlite3.Connection, cfg: dict, query: str, limit: int,
 
     rows_by_name: dict[str, sqlite3.Row] = {}
     text_scores: dict[str, float] = {}
+    idf = token_idf(conn, tokens) if tokens else {}
+    idf_total = sum(idf.values()) or 1.0
+    idf_weight = cfg.get("idf_lexical_weight", 0.6)
     for r in text_rows:
         rows_by_name[r["name"]] = r
         # bm25 越负越相关；LIKE 兜底结果的 rank 为 0
         score = abs(r["rank"]) if r["rank"] else 0.5
         name = r["name"].lower()
         desc = (r["description"] or "").lower()
+        extra = f"{(r['keywords'] or '').lower()} {(r['readme_snippet'] or '').lower()}"
         if any(t in name for t in tokens):
             score *= 1.6
         elif any(t in desc for t in tokens):
             score *= 1.3
         if tokens:
-            blob = f"{name} {desc}"
-            coverage = sum(1 for t in tokens if t in blob) / len(tokens)
-            score *= 0.5 + 0.5 * coverage
+            # 稀有词加权覆盖：命中稀有词的文档明显优于只命中泛词的文档
+            got = 0.0
+            for t in tokens:
+                if t in name:
+                    got += idf.get(t, 0.1)
+                elif t in desc:
+                    got += 0.7 * idf.get(t, 0.1)
+                elif t in extra:
+                    got += 0.4 * idf.get(t, 0.1)
+            score *= (1.0 - idf_weight) + idf_weight * (got / idf_total)
         text_scores[r["name"]] = score
 
     # 语义检索：查询向量与已嵌入的包做余弦相似度

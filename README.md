@@ -33,7 +33,7 @@
 
 其余全部进 quarantined（隔离区），默认检索不返回。不满足门槛但用户已安装的包会被 pin（见下），保持可见。
 
-排序：关键词（FTS5 bm25 × 覆盖率 × 名称命中加权）与语义（embedding 余弦，池内 z-score 归一化）按 `text_weight` / `semantic_weight` 加权；再乘可配置的先验 `download_prior`（当前 0）、`pi_specific_boost` / `generic_penalty`（当前 1.15 / 0.85）；年龄未达标的 ×0.5。verified 永远排在 quarantined 之前。
+排序：关键词（FTS5 bm25 × 稀有词 IDF 覆盖率 × 名称命中加权，英文停用词降权）与语义（embedding 余弦，池内 z-score 归一化）按 `text_weight` / `semantic_weight` 加权；再乘可配置的先验 `download_prior`（当前 0）、`pi_specific_boost` / `generic_penalty`（当前 1.15 / 0.85）；年龄未达标的 ×0.5。verified 永远排在 quarantined 之前。
 
 权重用基准调出来，改动前先跑：
 
@@ -42,6 +42,8 @@ python3 scripts/eval_ranking.py          # hit@3 / hit@5 / MRR
 python3 scripts/eval_ranking.py --grid   # download_prior × pi_specific 网格
 python3 scripts/eval_ranking.py --show   # 打印每条查询前 5 名
 python3 scripts/eval_ranking.py --zh     # 中文任务描述（不翻译直接查）
+python3 scripts/eval_ranking.py --full   # 30 条扩展集（scripts/eval_queries.json）
+python3 scripts/eval_ranking.py --full --zh --show-weak
 ```
 
 语义检索：调用 OpenAI 兼容的 `/embeddings`，后端在 `config.json` 的 `embedding_backends` 里按顺序配置。默认用 LM Studio 的 `text-embedding-embeddinggemma-300m`（768 维，多语），并带上任务前缀（`embedding_doc_prefix` / `embedding_query_prefix`）。给 verified、pinned 以及年龄 ≥`embed_age_days`（默认 90）的隔离区包建向量。
@@ -57,7 +59,12 @@ python3 scripts/eval_ranking.py --zh     # 中文任务描述（不翻译直接�
 1. 词典扩展（默认）：`zh_en_terms.json`（约 100 条中文能力词 → 英文检索词）。`zh_dictionary_mode` 控制作用范围：`fts`（默认，只给关键词用，向量保留中文原文，实测最好）、`both`、`off`。
 2. LLM 改写（可选，默认关闭）：`config.json` 的 `rewrite.enabled`，用 LM Studio 的 chat 模型把中文请求改写成英文短语，仅在词典未命中时触发；延迟约 9 秒（思考型模型），失败自动退回纯语义。
 
-工具描述仍建议 agent 优先用英文查询，但中文直查已可用：`python3 scripts/eval_ranking.py --zh` 当前 hit@3 0.69 / hit@5 0.75 / MRR 0.90（英文 hit@3 0.73 / hit@5 0.78 / MRR 1.0）。
+工具描述仍建议 agent 优先用英文查询，但中文直查已可用。当前基准（`scripts/eval_ranking.py --full [--zh]`）：
+
+| 查询集 | hit@3 | hit@5 | MRR |
+|---|---|---|---|
+| 英文 30 条 | 0.619 | 0.729 | 0.886 |
+| 中文 30 条（不翻译直接查） | 0.658 | 0.735 | 0.933 |
 
 ## 命令
 
