@@ -6,3 +6,7 @@ __pycache__/
 *.sqlite-wal
 sync.lock
 .DS_Store
+
+# 本机环境与运维记录：只留在本地，不推送
+docs/LOCAL_*.md
+LOCAL_*.md
