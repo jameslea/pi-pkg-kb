@@ -22,7 +22,7 @@ pi-pkg-kb/
 ├── tests/test_kb.py    离线测试（临时库 + 替换抓取函数）
 ├── README.md           用法与规则
 ├── WORKLIST.md         已知局限与后续工作
-├── docs/               项目记录（本文）与本地环境记录
+├── docs/               项目记录（本文）、使用说明 USAGE.md、本地环境记录
 └── .gitignore
 ```
 
@@ -103,7 +103,11 @@ pi-pkg-kb/
 - 仓库：私有，`main` 分支，已推送。
 - 已知局限见 [WORKLIST.md](../WORKLIST.md)：中文查询依赖 agent 翻译、语义池偏小导致部分查询召回不足、语义检索依赖 embedding 服务在线。
 
-## 7. 验证方式
+## 7. 使用说明
+
+安装、工具与命令、CLI、配置项、排错见 [USAGE.md](USAGE.md)。
+
+## 8. 验证方式
 
 ```bash
 python3 -m unittest discover -s tests -v          # 离线测试
@@ -117,7 +121,7 @@ python3 kb.py all                                  # 全流程同步
 
 端到端：启动 pi 后让模型调用 `search_pi_packages`，或执行 `/pkg-kb status`。
 
-## 8. 变更记录
+## 9. 变更记录
 
 | 日期 | 事项 |
 |---|---|
