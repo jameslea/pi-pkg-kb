@@ -1,0 +1,21 @@
+{
+  "min_age_days": 90,
+  "min_downloads_month": 500,
+  "require_pi_manifest": true,
+  "require_repo": true,
+  "metadata_ttl_hours": 24,
+  "downloads_ttl_days": 7,
+  "trust_ttl_days": 30,
+  "not_seen_days": 14,
+  "search_default_limit": 8,
+  "max_unverified_results": 5,
+  "downloads_max_per_run": 1500,
+  "embedding_base_url": "http://localhost:1234/v1",
+  "embedding_model": "text-embedding-nomic-embed-text-v1.5",
+  "embedding_batch": 32,
+  "semantic_weight": 0.6,
+  "text_weight": 0.4,
+  "embed_statuses": [
+    "verified"
+  ]
+}

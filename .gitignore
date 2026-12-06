@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+*.log
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+sync.lock
+.DS_Store
